@@ -31,6 +31,7 @@ import {
   clamp,
   clampPoint,
   distanceBetween,
+  sanitizeRouteFromOrigin,
 } from '../core/matchTypes';
 import type { MatchHalf, RectBounds, TeamId, TeamTactic, Vec2 } from '../core/matchTypes';
 import {
@@ -83,7 +84,8 @@ const COLORS = {
 const GRAB_PLAYER_RADIUS = 38;
 const CARRIER_PASS_DEADZONE_RADIUS = 56;
 const ROUTE_DRAG_MIN_PX = 14;
-const PATH_SAMPLE_DISTANCE = 12;
+const ROUTE_START_DEADZONE_PX = 18;
+const PATH_SAMPLE_DISTANCE = 14;
 const GOAL_CLICK_MARGIN = 35;
 
 const MAX_PASS_RANGE = 295;
@@ -193,6 +195,7 @@ export class MatchScene extends Phaser.Scene {
   private lastFacingByPlayer = new Map<string, { fx: number; fy: number; wasMoving: boolean }>();
   private aimMode: AimMode = 'none';
   private dragCandidatePlayer: PlayerEntity | null = null;
+  private routeStartPointerWorld: Vec2 = { x: PITCH_CX, y: PITCH_CY };
   private draftPath: Vec2[] = [];
   private routeDragLength = 0;
   private passAimWorld: Vec2 = { x: PITCH_CX, y: PITCH_CY };
@@ -3001,7 +3004,8 @@ export class MatchScene extends Phaser.Scene {
         this.aimMode = 'route';
         this.dragCandidatePlayer = clickedBlue;
         this.setSelectedPlayer(clickedBlue);
-        this.draftPath = [{ x: clickedBlue.x, y: clickedBlue.y }];
+        this.routeStartPointerWorld = clampPoint(worldPoint, PLAYABLE_BOUNDS);
+        this.draftPath = [];
         this.routeDragLength = 0;
         return;
       }
@@ -3068,9 +3072,35 @@ export class MatchScene extends Phaser.Scene {
 
       if (this.aimMode === 'route' && this.dragCandidatePlayer) {
         const clamped = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
+        const playerOrigin: Vec2 = {
+          x: this.dragCandidatePlayer.x,
+          y: this.dragCandidatePlayer.y,
+        };
+        const dragDx = clamped.x - this.routeStartPointerWorld.x;
+        const dragDy = clamped.y - this.routeStartPointerWorld.y;
+        const dragDistFromStart = Math.hypot(dragDx, dragDy);
+        this.routeDragLength = Math.max(this.routeDragLength, dragDistFromStart);
+
+        if (this.draftPath.length === 0) {
+          // Exigir un arrastre real alineado hacia delante desde el jugador para evitar
+          // micro-retrocesos cuando el clic inicial cae detrás de su centro.
+          const fromPlayerX = clamped.x - playerOrigin.x;
+          const fromPlayerY = clamped.y - playerOrigin.y;
+          const distFromPlayer = Math.hypot(fromPlayerX, fromPlayerY);
+          const alignedWithDrag = fromPlayerX * dragDx + fromPlayerY * dragDy > 0;
+          if (
+            dragDistFromStart >= ROUTE_DRAG_MIN_PX &&
+            distFromPlayer >= ROUTE_START_DEADZONE_PX &&
+            alignedWithDrag
+          ) {
+            this.draftPath.push(clamped);
+          }
+          return;
+        }
+
         const lastPoint = this.draftPath[this.draftPath.length - 1];
-        const segDist = lastPoint ? distanceBetween(lastPoint, clamped) : 0;
-        if (!lastPoint || segDist >= PATH_SAMPLE_DISTANCE) {
+        const segDist = distanceBetween(lastPoint, clamped);
+        if (segDist >= PATH_SAMPLE_DISTANCE) {
           this.draftPath.push(clamped);
           this.routeDragLength += segDist;
         }
@@ -3108,19 +3138,55 @@ export class MatchScene extends Phaser.Scene {
       const now = this.time.now;
 
       if (currentMode === 'route' && routePlayer) {
+        const playerOrigin: Vec2 = { x: routePlayer.x, y: routePlayer.y };
         if (pointer) {
           const clamped = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
-          const lastPoint = this.draftPath[this.draftPath.length - 1];
-          const segDist = lastPoint ? distanceBetween(lastPoint, clamped) : 0;
-          if (!lastPoint || segDist >= 6) {
-            this.draftPath.push(clamped);
-            totalRouteLen += segDist;
+          const dragDx = clamped.x - this.routeStartPointerWorld.x;
+          const dragDy = clamped.y - this.routeStartPointerWorld.y;
+          const dragDistFromStart = Math.hypot(dragDx, dragDy);
+          totalRouteLen = Math.max(totalRouteLen, dragDistFromStart);
+
+          if (this.draftPath.length === 0) {
+            const fromPlayerX = clamped.x - playerOrigin.x;
+            const fromPlayerY = clamped.y - playerOrigin.y;
+            const distFromPlayer = Math.hypot(fromPlayerX, fromPlayerY);
+            const alignedWithDrag = fromPlayerX * dragDx + fromPlayerY * dragDy > 0;
+            if (
+              dragDistFromStart >= ROUTE_DRAG_MIN_PX &&
+              distFromPlayer >= 12 &&
+              alignedWithDrag
+            ) {
+              this.draftPath.push(clamped);
+            }
+          } else {
+            const lastPoint = this.draftPath[this.draftPath.length - 1];
+            const segDist = distanceBetween(lastPoint, clamped);
+            if (segDist >= 8) {
+              // Evitar un micro-gancho hacia atrás al soltar el botón del ratón
+              const prevRef =
+                this.draftPath.length >= 2
+                  ? this.draftPath[this.draftPath.length - 2]
+                  : playerOrigin;
+              const prevDx = lastPoint.x - prevRef.x;
+              const prevDy = lastPoint.y - prevRef.y;
+              const nextDx = clamped.x - lastPoint.x;
+              const nextDy = clamped.y - lastPoint.y;
+              const prevLen = Math.hypot(prevDx, prevDy);
+              const isTinyBackHook =
+                segDist < 16 &&
+                prevLen > 1 &&
+                (prevDx * nextDx + prevDy * nextDy) / (prevLen * segDist) < -0.5;
+              if (!isTinyBackHook) {
+                this.draftPath.push(clamped);
+                totalRouteLen += segDist;
+              }
+            }
           }
         }
 
         // Solo fijar ruta si hubo un arrastre real (un clic corto encima del jugador solo selecciona)
-        if (this.draftPath.length > 1 && totalRouteLen >= ROUTE_DRAG_MIN_PX) {
-          routePlayer.setManualPath(this.draftPath.slice(1));
+        if (this.draftPath.length > 0 && totalRouteLen >= ROUTE_DRAG_MIN_PX) {
+          routePlayer.setManualPath(this.draftPath);
         }
         this.draftPath = [];
         return;
@@ -3558,9 +3624,13 @@ export class MatchScene extends Phaser.Scene {
       }
     }
 
-    // Ruta en borrador mientras se arrastra desde un jugador azul
-    if (this.aimMode === 'route' && this.draftPath.length >= 2) {
-      this.drawArrowRoute(this.draftPath, 0.98);
+    // Ruta en borrador mientras se arrastra desde un jugador azul (anclada en vivo al jugador)
+    if (this.aimMode === 'route' && this.dragCandidatePlayer && this.draftPath.length >= 1) {
+      const origin: Vec2 = { x: this.dragCandidatePlayer.x, y: this.dragCandidatePlayer.y };
+      const cleanDraft = sanitizeRouteFromOrigin(origin, this.draftPath, { smooth: true });
+      if (cleanDraft.length >= 1) {
+        this.drawArrowRoute([origin, ...cleanDraft], 0.98);
+      }
     }
   }
 
@@ -3596,7 +3666,13 @@ export class MatchScene extends Phaser.Scene {
     }
 
     const end = points[points.length - 1];
-    const prev = points[points.length - 2];
+    let prev = points[points.length - 2];
+    for (let i = points.length - 2; i >= 0; i--) {
+      prev = points[i];
+      if (distanceBetween(prev, end) >= 6) {
+        break;
+      }
+    }
     const angle = Math.atan2(end.y - prev.y, end.x - prev.x);
     const headLen = 12;
     const spread = 0.55;

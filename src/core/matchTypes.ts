@@ -80,6 +80,107 @@ export function distanceBetween(a: Vec2, b: Vec2): number {
   return Math.hypot(dx, dy);
 }
 
+/**
+ * Limpia una ruta trazada a partir de la posición real actual del jugador:
+ * - Elimina micro-puntos duplicados.
+ * - Descarta waypoints iniciales ya superados o que obligarían a retroceder
+ *   antes de avanzar (causados por clics ligeramente detrás del centro o avance
+ *   del jugador durante la cámara lenta).
+ * - Aplica opcionalmente un suavizado convexo que nunca hace overshooting hacia atrás.
+ */
+export function sanitizeRouteFromOrigin(
+  origin: Vec2,
+  rawPoints: readonly Vec2[],
+  options?: { readonly smooth?: boolean },
+): Vec2[] {
+  if (rawPoints.length === 0) {
+    return [];
+  }
+
+  const pts: Vec2[] = [];
+  for (let i = 0; i < rawPoints.length; i++) {
+    const p = rawPoints[i];
+    if (pts.length === 0 || i === rawPoints.length - 1) {
+      pts.push({ x: p.x, y: p.y });
+    } else if (distanceBetween(pts[pts.length - 1], p) >= 6) {
+      pts.push({ x: p.x, y: p.y });
+    }
+  }
+  if (pts.length >= 2 && distanceBetween(pts[pts.length - 2], pts[pts.length - 1]) < 4) {
+    pts.splice(pts.length - 2, 1);
+  }
+
+  while (pts.length >= 2) {
+    const a = pts[0];
+    const b = pts[1];
+    const distOA = distanceBetween(origin, a);
+
+    if (distOA < 14) {
+      pts.shift();
+      continue;
+    }
+
+    const ax = a.x - origin.x;
+    const ay = a.y - origin.y;
+    const bx = b.x - origin.x;
+    const by = b.y - origin.y;
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abLenSq = abx * abx + aby * aby;
+
+    // A queda detrás del jugador respecto a B dentro de un radio cercano
+    if (distOA < 90 && ax * bx + ay * by <= 0) {
+      pts.shift();
+      continue;
+    }
+
+    // Giro brusco inicial hacia atrás cerca del jugador (horquilla de inicio)
+    if (distOA < 70 && abLenSq > 1e-4) {
+      const abLen = Math.sqrt(abLenSq);
+      const cosTurn = (ax * abx + ay * aby) / (distOA * abLen);
+      if (cosTurn < -0.25) {
+        pts.shift();
+        continue;
+      }
+    }
+
+    // El jugador ya proyecta por delante de A sobre el segmento A -> B
+    if (abLenSq > 1e-4) {
+      const t = ((origin.x - a.x) * abx + (origin.y - a.y) * aby) / abLenSq;
+      if (t > 0 && t <= 1.05) {
+        const projX = a.x + abx * t;
+        const projY = a.y + aby * t;
+        const perpDist = Math.hypot(origin.x - projX, origin.y - projY);
+        if (perpDist < 34) {
+          pts.shift();
+          continue;
+        }
+      }
+    }
+
+    break;
+  }
+
+  if (pts.length === 1 && distanceBetween(origin, pts[0]) < 12) {
+    return [];
+  }
+
+  if (options?.smooth && pts.length >= 3) {
+    const chain: Vec2[] = [origin, ...pts];
+    const smoothed: Vec2[] = [];
+    for (let i = 1; i < chain.length - 1; i++) {
+      smoothed.push({
+        x: 0.25 * chain[i - 1].x + 0.5 * chain[i].x + 0.25 * chain[i + 1].x,
+        y: 0.25 * chain[i - 1].y + 0.5 * chain[i].y + 0.25 * chain[i + 1].y,
+      });
+    }
+    smoothed.push(chain[chain.length - 1]);
+    return smoothed;
+  }
+
+  return pts;
+}
+
 export function formatMatchClock(totalSeconds: number): string {
   const safeSeconds = Math.max(0, Math.floor(totalSeconds));
   const minutes = Math.floor(safeSeconds / 60);

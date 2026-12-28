@@ -1,6 +1,6 @@
 import Phaser from 'phaser';
 import type { PlayerProfile, PlayerRole } from '../core/duelEngine';
-import { clamp, clampPoint, distanceBetween } from '../core/matchTypes';
+import { clamp, clampPoint, distanceBetween, sanitizeRouteFromOrigin } from '../core/matchTypes';
 import type { RectBounds, TeamId, Vec2 } from '../core/matchTypes';
 import type { SpriteDirection } from '../data/romDatabase';
 
@@ -301,7 +301,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   }
 
   public setManualPath(points: Vec2[]): void {
-    this.manualPath = points.map((pt) => ({ x: pt.x, y: pt.y }));
+    this.manualPath = sanitizeRouteFromOrigin({ x: this.x, y: this.y }, points, { smooth: true });
   }
 
   public clearManualPath(): void {
@@ -316,7 +316,10 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     if (this.manualPath.length === 0) {
       return [];
     }
-    return [{ x: this.x, y: this.y }, ...this.manualPath];
+    const origin: Vec2 = { x: this.x, y: this.y };
+    const startIdx =
+      this.manualPath.length >= 2 && distanceBetween(origin, this.manualPath[0]) < 5 ? 1 : 0;
+    return [origin, ...this.manualPath.slice(startIdx)];
   }
 
   public getCurrentDirection(): SpriteDirection {
