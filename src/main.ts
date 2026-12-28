@@ -2,7 +2,7 @@ import './style.css';
 import Phaser from 'phaser';
 import { defaultAccountStore } from './core/accountStore';
 import { defaultHissatsuProgress } from './core/hissatsuProgress';
-import { HALF_DURATION_SECONDS } from './core/matchTypes';
+import { getHalfDurationSeconds, loadMatchDurationMode } from './core/matchTypes';
 import {
   createCustomPvpMatch,
   loadRomDatabase,
@@ -38,7 +38,7 @@ const topHud = new TopScreenHud(
     awayName: 'SELECCIÓN',
     homeScore: 0,
     awayScore: 0,
-    remainingSeconds: HALF_DURATION_SECONDS,
+    remainingSeconds: getHalfDurationSeconds(loadMatchDurationMode()),
     half: 1,
     statusText: 'Cargando base de datos real de Inazuma Eleven 2...',
     presetId: 'balanced',

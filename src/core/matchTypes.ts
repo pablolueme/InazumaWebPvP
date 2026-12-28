@@ -4,7 +4,42 @@ export type TeamTactic = 'offensive' | 'balanced' | 'defensive';
 
 export type MatchHalf = 1 | 2;
 
-export const HALF_DURATION_SECONDS = 150; // 2:30 minutos reales por parte
+export type MatchDurationMode = 'short' | 'normal';
+
+export const HALF_DURATION_SECONDS = 150; // 2:30 minutos reales por parte (Normal)
+export const SHORT_HALF_DURATION_SECONDS = 90; // 1:30 minutos reales por parte (Corto)
+
+const MATCH_DURATION_STORAGE_KEY = 'ie2_pvp_match_duration_v1';
+
+export function loadMatchDurationMode(): MatchDurationMode {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 'normal';
+  }
+  try {
+    const raw = window.localStorage.getItem(MATCH_DURATION_STORAGE_KEY);
+    if (raw === 'short' || raw === 'normal') {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'normal';
+}
+
+export function saveMatchDurationMode(mode: MatchDurationMode): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(MATCH_DURATION_STORAGE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+export function getHalfDurationSeconds(mode: MatchDurationMode): number {
+  return mode === 'short' ? SHORT_HALF_DURATION_SECONDS : HALF_DURATION_SECONDS;
+}
 
 export interface Vec2 {
   x: number;

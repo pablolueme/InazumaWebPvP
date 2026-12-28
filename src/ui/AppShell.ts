@@ -12,6 +12,11 @@ import {
   sumTrainingAlloc,
 } from '../core/accountStore';
 import type { AccountStore, TrainableStatKey, UserAccountProfile } from '../core/accountStore';
+import {
+  loadMatchDurationMode,
+  saveMatchDurationMode,
+} from '../core/matchTypes';
+import type { MatchDurationMode } from '../core/matchTypes';
 import { getEffectiveHissatsuPower } from '../core/duelEngine';
 import type { Element, HissatsuType, PlayerRole } from '../core/duelEngine';
 import { defaultHissatsuProgress } from '../core/hissatsuProgress';
@@ -81,6 +86,7 @@ export class AppShell {
 
   private activeTab: MenuTab = 'play';
   private rivalPresetId: PvpPresetId = 'balanced';
+  private matchDurationMode: MatchDurationMode = loadMatchDurationMode();
   private loginError = '';
 
   // Estado del editor de 4 plantillas
@@ -381,6 +387,25 @@ export class AppShell {
           </div>
 
           <div class="play-launch-box">
+            <div class="play-duration-row" role="group" aria-label="Duración del partido">
+              <span class="play-duration-label">⏱ Duración:</span>
+              <button
+                type="button"
+                class="menu-pill-btn ${this.matchDurationMode === 'short' ? 'is-active' : ''}"
+                data-match-duration="short"
+                title="Partidos ágiles de 1:30 por parte"
+              >
+                ⚡ Corto (1:30)
+              </button>
+              <button
+                type="button"
+                class="menu-pill-btn ${this.matchDurationMode === 'normal' ? 'is-active' : ''}"
+                data-match-duration="normal"
+                title="Duración estándar de 2:30 por parte"
+              >
+                ⚽ Normal (2:30)
+              </button>
+            </div>
             <button type="button" class="menu-btn menu-btn--launch" data-action="LAUNCH_MATCH">
               ▶ JUGAR PARTIDO (vs IA)
             </button>
@@ -1104,6 +1129,17 @@ export class AppShell {
         const preset = btn.dataset.rivalPreset as PvpPresetId | undefined;
         if (preset) {
           this.rivalPresetId = preset;
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-match-duration]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.matchDuration as MatchDurationMode | undefined;
+        if (mode === 'short' || mode === 'normal') {
+          this.matchDurationMode = mode;
+          saveMatchDurationMode(mode);
           this.render();
         }
       });

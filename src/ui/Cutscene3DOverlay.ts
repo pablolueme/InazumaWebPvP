@@ -2,7 +2,7 @@ import type * as ThreeNamespace from 'three';
 import { loadCutsceneBackgroundMode, loadCutsceneSpeedMode } from './TopScreenHud';
 import type { CutsceneBackgroundMode, CutsceneSpeedMode } from './TopScreenHud';
 
-export type CutsceneBranch = 'main' | 'fail';
+export type CutsceneBranch = 'main' | 'fail' | 'dribble_right' | 'steal_left' | 'steal_right';
 
 export interface CutscenePlayRequest {
   readonly animBaseId?: number | null;
@@ -692,10 +692,11 @@ export class Cutscene3DOverlay {
     }
 
     const requestedBranch: CutsceneBranch = request.branch ?? 'main';
-    const failBranch = requestedBranch === 'fail' ? tracks.branches?.fail : undefined;
-    const activeTimeline = failBranch?.timeline?.length ? failBranch.timeline : tracks.timeline;
-    const masterTotal = Math.max(1, failBranch?.masterFrames ?? tracks.meta.masterFrames);
-    const effectiveBranch: CutsceneBranch = failBranch ? 'fail' : 'main';
+    const selectedBranch =
+      requestedBranch !== 'main' ? tracks.branches?.[requestedBranch] : undefined;
+    const activeTimeline = selectedBranch?.timeline?.length ? selectedBranch.timeline : tracks.timeline;
+    const masterTotal = Math.max(1, selectedBranch?.masterFrames ?? tracks.meta.masterFrames);
+    const effectiveBranch: CutsceneBranch = selectedBranch ? requestedBranch : 'main';
     const bgMode: CutsceneBackgroundMode = request.backgroundMode ?? loadCutsceneBackgroundMode();
     const playbackSpeed: CutsceneSpeedMode = request.playbackSpeed ?? loadCutsceneSpeedMode();
     const enableJuice = request.enableJuice ?? true;

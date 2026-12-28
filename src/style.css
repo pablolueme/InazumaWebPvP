@@ -3159,3 +3159,50 @@ body {
   background: #0284c7;
   color: #fff;
 }
+
+/* Selector compacto de duración de partido (Menú Principal + Banquillo/Pausa) */
+.play-duration-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.play-duration-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.bench-duration-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.3);
+}
+
+.bench-dur-btn {
+  border: 0;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.bench-dur-btn.is-active {
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.duel-result-card {
+  cursor: pointer;
+}

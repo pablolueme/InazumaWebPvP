@@ -1057,6 +1057,280 @@ def export_hissatsu_cutscene(
     }
 
 
+def export_normal_duel_cutscene_10001(
+    base_nodes: List[eft.NodeRest],
+    ball_model: eft.ParsedModel,
+    pcm: PkbArchive,
+    eff: PkbArchive,
+    cmr: PkbArchive,
+    bal: PkbArchive,
+) -> Optional[Dict[str, Any]]:
+    """Exporta la cinemática corta de duelo 1v1 normal de la ROM (ID 10001: Regate/Robo Izq/Der).
+    4 ramas exactas de 23-31 frames (~0.9-1.2s a 1.5x):
+      - main          : Regate Izquierda (gana atacante)  -> c1vs1_l0_c0
+      - dribble_right : Regate Derecha   (gana atacante)  -> c1vs1_r0_c0
+      - steal_left    : Robo Izquierda   (gana defensor)  -> c1vs1_l1_c0
+      - steal_right   : Robo Derecha     (gana defensor)  -> c1vs1_r1_c0
+    """
+    anim_id = 10001
+    raw_pcm = pcm.read_by_id(anim_id * 100)
+    raw_cmr = cmr.read_by_id(anim_id * 100)
+    if not raw_pcm or not raw_cmr:
+        return None
+
+    pcm_subs = parse_pac(maybe_decompress_lz10(raw_pcm))
+    cmr_subs = parse_pac(maybe_decompress_lz10(raw_cmr))
+    pcm_ctb_raw = next((s for s in pcm_subs if s[:4] == b"CTB\x00"), None)
+    pcm_bca_raw = next((s for s in pcm_subs if s[:4] == b"BCA0"), None)
+    cmr_bmd_raw = next((s for s in cmr_subs if s[:4] == b"BMD0"), None)
+    cmr_bca_raw = next((s for s in cmr_subs if s[:4] == b"BCA0"), None)
+    cmr_ctb_raw = next((s for s in cmr_subs if s[:4] == b"CTB\x00"), None)
+    if not (pcm_ctb_raw and pcm_bca_raw and cmr_bmd_raw and cmr_bca_raw and cmr_ctb_raw):
+        return None
+
+    out_dir = CUTSCENES_DIR / str(anim_id)
+    tex_dir = out_dir / "textures"
+    tex_dir.mkdir(parents=True, exist_ok=True)
+
+    cmr_cuts = {c["name"]: c for c in _parse_ctb_bytes(cmr_ctb_raw)}
+    pcm_cuts = {c["name"]: c for c in _parse_ctb_bytes(pcm_ctb_raw)}
+    step_fx = next(iter(cmr_cuts.values())).get("stepFx32", 0.25) or 0.25
+    fps = round(max(10.0, min(60.0, step_fx * 60.0)), 2)
+
+    pcm_clip, pcm_frames, pcm_tracks = _parse_bca0_bytes(pcm_bca_raw, base_nodes)
+    build_animation_only_glb(out_dir / "actor_anim.glb", base_nodes, pcm_clip, pcm_frames, pcm_tracks, fps)
+
+    cmr_model = _parse_bmd0_bytes(cmr_bmd_raw)
+    _cmr_clip, cmr_frames, cmr_tracks = _parse_bca0_bytes(cmr_bca_raw, cmr_model.nodes)
+    camera_keyframes = eft.evaluate_camera_tracks(cmr_model, cmr_tracks, cmr_frames)
+
+    # Balón
+    bal_cuts: Dict[str, Dict[str, Any]] = {}
+    bal_frames = 0
+    has_ball = False
+    raw_bal = bal.read_by_id(anim_id * 100)
+    if raw_bal:
+        bal_subs = parse_pac(maybe_decompress_lz10(raw_bal))
+        bal_ctb_raw = next((s for s in bal_subs if s[:4] == b"CTB\x00"), None)
+        bal_bca_raw = next((s for s in bal_subs if s[:4] == b"BCA0"), None)
+        if bal_ctb_raw and bal_bca_raw:
+            bal_cuts = {c["name"]: c for c in _parse_ctb_bytes(bal_ctb_raw)}
+            jnt0_off = struct.unpack_from("<I", bal_bca_raw, 16)[0]
+            bal_clips = eft.parse_res_dict(bal_bca_raw, jnt0_off + 8)
+            bal_c = jnt0_off + struct.unpack_from("<I", bal_clips[0][1], 0)[0]
+            bal_num_nodes = struct.unpack_from("<H", bal_bca_raw, bal_c + 6)[0]
+            ball_nodes = list(ball_model.nodes)
+            while len(ball_nodes) < bal_num_nodes:
+                idx = len(ball_nodes)
+                ball_nodes.append(
+                    eft.NodeRest(idx, f"ball_node_{idx}", idx - 1, (0.0, 0.0, 0.0), np.eye(3), (1.0, 1.0, 1.0), np.eye(4), np.eye(4))
+                )
+            bal_clip, bal_frames, bal_tracks = _parse_bca0_bytes(bal_bca_raw, ball_nodes)
+            target_b = bal_num_nodes - 1
+            b_prims: List[Tuple[eft.MeshPrimitive, Optional[Image.Image], str]] = []
+            for pr in ball_model.primitives:
+                new_p = eft.MeshPrimitive(
+                    material_name=pr.material_name,
+                    tex_name=pr.tex_name,
+                    material=pr.material,
+                    positions=list(pr.positions),
+                    normals=list(pr.normals),
+                    uvs=list(pr.uvs),
+                    colors=list(pr.colors),
+                    joints=[(target_b, 0, 0, 0)] * len(pr.positions),
+                    weights=[(1.0, 0.0, 0.0, 0.0)] * len(pr.positions),
+                    indices=list(pr.indices),
+                )
+                tobj = ball_model.textures.get(pr.tex_name) if pr.tex_name else None
+                b_prims.append((new_p, tobj.image if tobj else None, f"ball_{pr.material_name}"))
+            eft.build_skinned_glb(out_dir / "ball.glb", ball_nodes, b_prims, bal_clip, bal_frames, bal_tracks, fps=fps)
+            has_ball = True
+
+    # Efecto 1000101
+    effects_meta: List[Dict[str, Any]] = []
+    eff_cuts_map: Dict[str, Dict[str, Any]] = {}
+    exported_textures: Dict[str, str] = {}
+    raw_e = eff.read_by_id(anim_id * 100 + 1)
+    if raw_e:
+        esubs = parse_pac(maybe_decompress_lz10(raw_e))
+        ebmd = next((s for s in esubs if s[:4] == b"BMD0"), None)
+        ebca = next((s for s in esubs if s[:4] == b"BCA0"), None)
+        ectb = next((s for s in esubs if s[:4] == b"CTB\x00"), None)
+        ebma = next((s for s in esubs if s[:4] == b"BMA0"), None)
+        ebta = next((s for s in esubs if s[:4] == b"BTA0"), None)
+        ebtp = next((s for s in esubs if s[:4] == b"BTP0"), None)
+        if ebmd and ebca:
+            emodel = _parse_bmd0_bytes(ebmd)
+            eclip, eframes, etracks = _parse_bca0_bytes(ebca, emodel.nodes)
+            if ectb:
+                eff_cuts_map = {c["name"]: c for c in _parse_ctb_bytes(ectb)}
+            bma_data = _parse_bma0_bytes(ebma) if ebma else {"materials": {}}
+            bta_data = parse_bta0_bytes(ebta) if ebta else {"materials": {}}
+            btp_data = _parse_btp0_bytes(ebtp) if ebtp else {"materials": {}}
+            bta_mat_names = set(bta_data.get("materials", {}).keys())
+            btp_mat_names = set(btp_data.get("materials", {}).keys())
+            if btp_mat_names:
+                for tname, tobj in emodel.textures.items():
+                    png_key = f"e0_{tname}"
+                    tobj.image.save(tex_dir / f"{png_key}.png", format="PNG")
+                    exported_textures[png_key] = f"textures/{png_key}.png"
+                    exported_textures.setdefault(tname, f"textures/{png_key}.png")
+            e_prims: List[Tuple[eft.MeshPrimitive, Optional[Image.Image], str]] = []
+            for pr in emodel.primitives:
+                if pr.material_name in bta_mat_names:
+                    undo_static_uv_transform(pr)
+                tobj = emodel.textures.get(pr.tex_name) if pr.tex_name else None
+                e_prims.append((pr, tobj.image if tobj else None, pr.material_name))
+            eft.build_skinned_glb(
+                out_dir / "effect_0.glb",
+                emodel.nodes,
+                e_prims,
+                eclip,
+                eframes,
+                etracks,
+                force_alpha_blend=False,
+                force_double_sided=False,
+                fps=fps,
+            )
+            fx_hints: Dict[str, Any] = {}
+            bma_mats = bma_data.get("materials", {})
+            for m in emodel.materials:
+                tobj = emodel.textures.get(m.tex_name) if m.tex_name else None
+                has_partial_alpha = False
+                has_binary_alpha = False
+                if tobj is not None:
+                    alpha_ch = np.array(tobj.image.getchannel("A"))
+                    if alpha_ch.min() < 255:
+                        if np.any((alpha_ch > 0) & (alpha_ch < 255)):
+                            has_partial_alpha = True
+                        else:
+                            has_binary_alpha = True
+                bma_entry = bma_mats.get(m.name)
+                bma_has_trans = bool(bma_entry and bma_entry.get("alpha") and min(bma_entry["alpha"]) < 0.99)
+                alpha_mode = "blend" if (has_partial_alpha or m.alpha < 0.99 or bma_has_trans) else ("mask" if has_binary_alpha else "opaque")
+                fx_hints[m.name] = {
+                    "blendHint": "additive" if (m.name in btp_mat_names) else "normal",
+                    "alphaMode": alpha_mode,
+                    "side": _side_str(m.cull_front, m.cull_back),
+                    "wrapS": _wrap_mode_str(m.repeat_s, m.flip_s),
+                    "wrapT": _wrap_mode_str(m.repeat_t, m.flip_t),
+                }
+            effects_meta.append(
+                {
+                    "index": 0,
+                    "entryId": anim_id * 100 + 1,
+                    "file": "effect_0.glb",
+                    "totalFrames": eframes,
+                    "bma": bma_data,
+                    "bta": bta_data,
+                    "btp": btp_data,
+                    "billboardNodes": [n.name for n in emodel.nodes if n.is_billboard],
+                    "billboardYNodes": [n.name for n in emodel.nodes if n.is_billboard_y],
+                    "fxMaterialHints": fx_hints,
+                }
+            )
+
+    actors_spec = [
+        {"slot": "at_s0", "side": "ally", "roleIndex": 0},
+        {"slot": "df_s0", "side": "opponent", "roleIndex": 0},
+    ]
+
+    def _make_branch(cmr_key: str, at_key: str, df_key: str, bl_key: str) -> Optional[Tuple[List[Dict[str, Any]], int]]:
+        cc = cmr_cuts.get(cmr_key)
+        ac = pcm_cuts.get(at_key)
+        dc = pcm_cuts.get(df_key)
+        if not (cc and ac and dc):
+            return None
+        cs, ce = int(round(cc["startFrame"])), int(round(cc["endFrame"]))
+        dur = max(1, ce - cs + 1)
+        ar = [int(round(ac["startFrame"])), int(round(ac["endFrame"]))]
+        dr = [int(round(dc["startFrame"])), int(round(dc["endFrame"]))]
+        bc = bal_cuts.get(bl_key)
+        br = [int(round(bc["startFrame"])), int(round(bc["endFrame"]))] if (has_ball and bc) else None
+        ec = eff_cuts_map.get(cmr_key)
+        er = [[int(round(ec["startFrame"])), int(round(ec["endFrame"]))]] if (effects_meta and ec) else ([None] if effects_meta else [])
+        cut_obj = {
+            "index": 0,
+            "cutNum": "00",
+            "branch": cmr_key,
+            "masterStart": 0,
+            "masterEnd": dur - 1,
+            "camRange": [cs, ce],
+            "actorRange": ar,
+            "opponentRange": dr,
+            "actorRanges": {"at_s0": ar, "df_s0": dr},
+            "ballRange": br,
+            "effectRanges": er,
+        }
+        return [cut_obj], dur
+
+    main_res = _make_branch("c1vs1_l0_c0", "at0_l0", "df0_r1", "bl0_l0")
+    if not main_res:
+        return None
+    timeline_main, master_main = main_res
+
+    branches: Dict[str, Any] = {}
+    for bname, keys in (
+        ("dribble_right", ("c1vs1_r0_c0", "at0_r0", "df0_l1", "bl0_r0")),
+        ("steal_left", ("c1vs1_l1_c0", "at0_l1", "df0_r0", "bl0_l1")),
+        ("steal_right", ("c1vs1_r1_c0", "at0_r1", "df0_l0", "bl0_r1")),
+    ):
+        bres = _make_branch(*keys)
+        if bres:
+            branches[bname] = {"masterFrames": bres[1], "timeline": bres[0]}
+
+    tracks_json = {
+        "meta": {
+            "hissatsu": "Duelo Normal 1v1",
+            "romCommandId": 0,
+            "animBaseId": anim_id,
+            "type": "REGATE",
+            "isNormalDuel": True,
+            "fps": fps,
+            "masterFrames": master_main,
+            "actorTotalFrames": pcm_frames,
+            "ballTotalFrames": bal_frames,
+            "defaultFovDeg": 40,
+            "isVariantMode": False,
+            "variantGroups": None,
+            "actorCount": 1,
+            "hasDefender": True,
+            "hasKeeperFail": False,
+        },
+        "assets": {
+            "actorAnim": "actor_anim.glb",
+            "ball": "ball.glb" if has_ball else None,
+        },
+        "actors": actors_spec,
+        "timeline": timeline_main,
+        "branches": branches if branches else None,
+        "camera": camera_keyframes,
+        "effects": effects_meta,
+        "effectTextures": exported_textures if exported_textures else None,
+    }
+    (out_dir / "tracks.json").write_text(
+        json.dumps(tracks_json, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
+    )
+
+    return {
+        "animBaseId": anim_id,
+        "romId": 0,
+        "name": "Duelo Normal 1v1",
+        "type": "NORMAL_DUEL",
+        "isNormalDuel": True,
+        "fps": fps,
+        "masterFrames": master_main,
+        "effectCount": len(effects_meta),
+        "isVariantMode": False,
+        "hasBall": has_ball,
+        "actorCount": 1,
+        "hasDefender": True,
+        "hasOpponentTrack": True,
+        "hasKeeperFail": False,
+        "branches": ["main", *sorted(branches.keys())],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Exportador 3D modular multi-actor de IE2")
     parser.add_argument("--rom-dir", type=Path, default=DEFAULT_ROM_DIR)
@@ -1070,6 +1344,11 @@ def main() -> None:
         "--skip-models",
         action="store_true",
         help="No regenerar player_*.glb si ya existen en public/assets/ie2/models3d/",
+    )
+    parser.add_argument(
+        "--normal-duels-only",
+        action="store_true",
+        help="Exportar únicamente el clip 3D de duelos normales 1v1 (10001) y actualizar manifest.json",
     )
     args = parser.parse_args()
     rom_dir: Path = args.rom_dir
@@ -1109,7 +1388,7 @@ def main() -> None:
 
     manifest_path = CUTSCENES_DIR / "manifest.json"
     existing_manifest: Dict[str, Any] = {}
-    if only_filter and manifest_path.exists():
+    if (only_filter or args.normal_duels_only) and manifest_path.exists():
         try:
             existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")).get("cutscenes", {})
         except Exception:
@@ -1119,7 +1398,7 @@ def main() -> None:
     failed: List[Tuple[int, int, str, str, str]] = []
     suspicious: List[Tuple[int, str, str]] = []
 
-    target_aids = sorted(only_filter) if only_filter else sorted(unique_by_anim.keys())
+    target_aids = [] if args.normal_duels_only else (sorted(only_filter) if only_filter else sorted(unique_by_anim.keys()))
     exported_now = 0
     for aid in target_aids:
         h = unique_by_anim.get(aid)
@@ -1149,6 +1428,20 @@ def main() -> None:
         except Exception as exc:
             failed.append((aid, h["romId"], h["name"], h["type"], str(exc)))
 
+    # Exportar animación corta 3D de duelo 1v1 normal (10001: Regate/Robo Izq/Der)
+    normal_duel_map: Dict[str, Any] = {}
+    if args.normal_duels_only or not only_filter or 10001 in only_filter:
+        nd_res = export_normal_duel_cutscene_10001(base_nodes, ball_model, pcm, eff, cmr, bal)
+        if nd_res:
+            cutscenes_manifest["10001"] = nd_res
+            normal_duel_map = {
+                "dribbleLeft": {"animBaseId": 10001, "branch": "main"},
+                "dribbleRight": {"animBaseId": 10001, "branch": "dribble_right"},
+                "stealLeft": {"animBaseId": 10001, "branch": "steal_left"},
+                "stealRight": {"animBaseId": 10001, "branch": "steal_right"},
+            }
+            print("  [OK] Duelo normal 1v1 (10001) exportado con 4 ramas (dribble/steal L/R)")
+
     # Construir romIdOverrides combinando Darren + todas las entradas `...9` cuyo base exista
     rom_overrides: Dict[str, Dict[str, Any]] = dict(BASE_ROM_ID_OVERRIDES)
     for h in all_hissatsu:
@@ -1177,6 +1470,7 @@ def main() -> None:
     manifest_payload = {
         "meta": {
             "cutscenesCount": len(cutscenes_manifest),
+            "hissatsuCount": sum(1 for e in cutscenes_manifest.values() if not e.get("isNormalDuel")),
             "models3dCount": len(exported_players),
             "keeperFailCount": gk_fail_count,
             "multiActorCount": multi_actor_count,
@@ -1184,6 +1478,7 @@ def main() -> None:
             "note": "Modelos de jugador desacoplados en /assets/ie2/models3d/player_<romId>_<kit>.glb",
         },
         "cutscenes": cutscenes_manifest,
+        "normalDuels": normal_duel_map if normal_duel_map else None,
         "romIdOverrides": rom_overrides,
         "models3d": sorted(exported_players),
     }

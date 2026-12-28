@@ -25,15 +25,17 @@ import type {
 import { defaultHissatsuProgress } from '../core/hissatsuProgress';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import {
-  HALF_DURATION_SECONDS,
   PLAYABLE_BOUNDS,
   VERTICAL_PITCH,
   clamp,
   clampPoint,
   distanceBetween,
+  getHalfDurationSeconds,
+  loadMatchDurationMode,
   sanitizeRouteFromOrigin,
+  saveMatchDurationMode,
 } from '../core/matchTypes';
-import type { MatchHalf, RectBounds, TeamId, TeamTactic, Vec2 } from '../core/matchTypes';
+import type { MatchDurationMode, MatchHalf, RectBounds, TeamId, TeamTactic, Vec2 } from '../core/matchTypes';
 import {
   createPvpPresetMatch,
   getPlayerSpriteUrl,
@@ -109,9 +111,10 @@ const AREA_SHOT_DISTANCE_PX = 390;
 
 const DUEL_TRIGGER_DISTANCE = 44;
 const COUNTER_WINDOW_MS = 1000;
-const DUEL_RESULT_DISPLAY_MS = 2000;
-const SHOT_BLOCK_RESULT_DISPLAY_MS = 1550;
-const GOAL_CELEBRATION_DISPLAY_MS = 2100;
+const DUEL_RESULT_DISPLAY_MS = 1550;
+const NORMAL_DUEL_RESULT_DISPLAY_MS = 950;
+const SHOT_BLOCK_RESULT_DISPLAY_MS = 1250;
+const GOAL_CELEBRATION_DISPLAY_MS = 1750;
 const WINNER_IMMUNITY_MS = 2800;
 const LOSER_STUN_MS = 2200;
 const BASE_CAMERA_ZOOM = 1.25;
@@ -181,6 +184,7 @@ export class MatchScene extends Phaser.Scene {
   private passAimGraphics!: Phaser.GameObjects.Graphics;
   private shotConeGraphics!: Phaser.GameObjects.Graphics;
   private shotTrailGraphics!: Phaser.GameObjects.Graphics;
+  private duelFxGraphics!: Phaser.GameObjects.Graphics;
   private goalNetGraphics!: Phaser.GameObjects.Graphics;
   private goalNetRippleSide: 'top' | 'bottom' | null = null;
   private goalNetRippleStart = 0;
@@ -223,9 +227,10 @@ export class MatchScene extends Phaser.Scene {
   private awayScore = 0;
 
   private dribblePhase = 0;
+  private matchDurationMode: MatchDurationMode = loadMatchDurationMode();
   private currentHalf: MatchHalf = 1;
-  private remainingSeconds = HALF_DURATION_SECONDS;
-  private lastDisplayedSecond = HALF_DURATION_SECONDS;
+  private remainingSeconds = getHalfDurationSeconds(loadMatchDurationMode());
+  private lastDisplayedSecond = getHalfDurationSeconds(loadMatchDurationMode());
   private hudRefreshTimer = 0;
   private topHud: TopScreenHud | null = null;
   private duelOverlay: DuelOverlay | null = null;
@@ -286,6 +291,9 @@ export class MatchScene extends Phaser.Scene {
 
     this.shotTrailGraphics = this.add.graphics();
     this.shotTrailGraphics.setDepth(24);
+
+    this.duelFxGraphics = this.add.graphics();
+    this.duelFxGraphics.setDepth(32);
 
     this.ball = this.createBall(PITCH_CX, PITCH_CY);
     this.ball.setScale(0.82);
@@ -486,6 +494,7 @@ export class MatchScene extends Phaser.Scene {
     this.passAimGraphics?.clear();
     this.shotConeGraphics?.clear();
     this.shotTrailGraphics?.clear();
+    this.duelFxGraphics?.clear();
     this.topHud?.setLongShotButton(false);
   }
 
@@ -657,9 +666,11 @@ export class MatchScene extends Phaser.Scene {
     this.awayScore = 0;
     this.aiSubsUsed = 0;
     this.aiLiveSubCheckAt = 0;
+    this.matchDurationMode = loadMatchDurationMode();
+    const halfSecs = getHalfDurationSeconds(this.matchDurationMode);
     this.currentHalf = 1;
-    this.remainingSeconds = HALF_DURATION_SECONDS;
-    this.lastDisplayedSecond = HALF_DURATION_SECONDS;
+    this.remainingSeconds = halfSecs;
+    this.lastDisplayedSecond = halfSecs;
     this.hudRefreshTimer = 0;
     this.ballCarrier = null;
     this.ballVx = 0;
@@ -1679,6 +1690,8 @@ export class MatchScene extends Phaser.Scene {
       attackerChoice,
       defenderChoice,
     );
+    const isNormalDuel =
+      attackerChoice.action !== 'SUPERTECNICA' && defenderChoice.action !== 'SUPERTECNICA';
 
     const runFieldDuelSequence = async (): Promise<void> => {
       if (
@@ -1699,6 +1712,47 @@ export class MatchScene extends Phaser.Scene {
           opponent: attacker,
           category: 'field',
         });
+      } else if (isNormalDuel) {
+        // 1. Opcional: clip corto 3D real de la ROM (10001) solo cuando el selector 3D está en "Todas"
+        if (this.cutsceneOverlay && this.cutsceneMode === 'all') {
+          const isLeft = attackerChoice.action === 'IZQUIERDA';
+          const branch: CutsceneBranch =
+            result.winner === 'attacker'
+              ? isLeft
+                ? 'main'
+                : 'dribble_right'
+              : isLeft
+                ? 'steal_left'
+                : 'steal_right';
+          this.duelOverlay?.close();
+          await this.cutsceneOverlay.play({
+            animBaseId: 10001,
+            title: result.winner === 'attacker' ? '¡REGATE!' : '¡ROBO!',
+            subtitle: isLeft ? 'Por la izquierda' : 'Por la derecha',
+            actorName: attacker.playerName,
+            actorRomId: attacker.profile.romId,
+            actorFaceId: attacker.profile.faceId,
+            actorIsGk: attacker.role === 'POR',
+            actorKit: attacker.team === 'player' ? 'home' : 'away',
+            opponentRomId: defender.profile.romId,
+            opponentKit: defender.team === 'player' ? 'home' : 'away',
+            elementLabel: (result.winner === 'attacker' ? attacker : defender).profile.element,
+            branch,
+            backgroundMode: this.cutsceneBgMode,
+            playbackSpeed: 1.5,
+            enableJuice: false,
+          });
+          if (this.isSceneShutdown) return;
+        }
+
+        // 2. SIEMPRE: animación rápida y directa sobre el césped 2D (~520 ms)
+        this.duelOverlay?.close();
+        await this.playNormalDuelPitchAnim(
+          attacker,
+          defender,
+          result.winner,
+          attackerChoice.action === 'IZQUIERDA' ? 'IZQUIERDA' : 'DERECHA',
+        );
       }
       if (this.isSceneShutdown) return;
 
@@ -1709,10 +1763,192 @@ export class MatchScene extends Phaser.Scene {
         defenderChoice,
         userRole,
         result,
+        isNormalDuel,
       );
     };
 
     void runFieldDuelSequence();
+  }
+
+  /**
+   * Animación directa y rápida sobre el césped 2D para todo duelo normal sin supertécnica (~520 ms).
+   * - Gana atacante: quiebre lateral + sprint dejando atrás al rival, estela y flash "¡REGATE!".
+   * - Gana defensor: entrada/choque con chispas + retroceso del atacante, flash "¡ROBO!" y balón a sus pies.
+   */
+  private playNormalDuelPitchAnim(
+    attacker: PlayerEntity,
+    defender: PlayerEntity,
+    winner: 'attacker' | 'defender',
+    direction: 'IZQUIERDA' | 'DERECHA',
+  ): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (this.isSceneShutdown) {
+        resolve();
+        return;
+      }
+
+      const forwardY = attacker.team === 'player' ? -1 : 1;
+      const sideSign = direction === 'IZQUIERDA' ? -1 : 1;
+      // Relativo al sentido de ataque: si ataca hacia arriba (y-), izquierda es x-; si hacia abajo, x+
+      const lateralX = attacker.team === 'player' ? sideSign : -sideSign;
+
+      const atkStart = { x: attacker.x, y: attacker.y };
+      const defStart = { x: defender.x, y: defender.y };
+      const midX = (atkStart.x + defStart.x) * 0.5;
+      const midY = (atkStart.y + defStart.y) * 0.5;
+
+      const isDribble = winner === 'attacker';
+      const badgeText = isDribble ? '⚡ ¡REGATE!' : '💥 ¡ROBO!';
+      const badgeColor = isDribble ? '#38bdf8' : '#fbbf24';
+      const fxColor = isDribble ? 0x38bdf8 : 0xf97316;
+      const durationMs = 520;
+
+      // Destino del atacante y del defensor dentro del campo jugable
+      const atkMid = clampPoint(
+        { x: atkStart.x + lateralX * 26, y: atkStart.y + forwardY * 14 },
+        PLAYABLE_BOUNDS,
+      );
+      const atkEnd = isDribble
+        ? clampPoint({ x: atkStart.x + lateralX * 16, y: atkStart.y + forwardY * 46 }, PLAYABLE_BOUNDS)
+        : clampPoint({ x: atkStart.x - lateralX * 10, y: atkStart.y - forwardY * 24 }, PLAYABLE_BOUNDS);
+      const defEnd = isDribble
+        ? clampPoint({ x: defStart.x - lateralX * 12, y: defStart.y - forwardY * 14 }, PLAYABLE_BOUNDS)
+        : clampPoint({ x: atkStart.x + lateralX * 6, y: atkStart.y + forwardY * 6 }, PLAYABLE_BOUNDS);
+
+      const banner = this.add
+        .text(midX, midY - 34, badgeText, {
+          fontFamily: 'Segoe UI, sans-serif',
+          fontSize: '16px',
+          fontStyle: 'bold',
+          color: badgeColor,
+          stroke: '#090d16',
+          strokeThickness: 5,
+        })
+        .setOrigin(0.5, 0.5)
+        .setDepth(42)
+        .setScale(0.65);
+
+      this.spawnDustBurst(midX, midY, isDribble ? 4 : 6);
+      if (!isDribble) {
+        this.cameras.main.shake(130, 0.0045);
+      }
+
+      const state = { t: 0 };
+      const trailPoints: Vec2[] = [];
+
+      this.tweens.add({
+        targets: state,
+        t: 1,
+        duration: durationMs,
+        ease: 'Cubic.easeOut',
+        onUpdate: () => {
+          if (this.isSceneShutdown) return;
+          const t = state.t;
+          this.duelFxGraphics.clear();
+
+          if (isDribble) {
+            // Curva cuadrática de quiebre lateral + aceleración dejando atrás al rival
+            const u = 1 - t;
+            const ax = u * u * atkStart.x + 2 * u * t * atkMid.x + t * t * atkEnd.x;
+            const ay = u * u * atkStart.y + 2 * u * t * atkMid.y + t * t * atkEnd.y;
+            const dx = ax - attacker.x;
+            const dy = ay - attacker.y;
+            const dlen = Math.hypot(dx, dy);
+            if (dlen > 0.2) {
+              attacker.facingX = dx / dlen;
+              attacker.facingY = dy / dlen;
+            }
+            attacker.setPosition(ax, ay);
+            attacker.setDepth(20 + ay * 0.01);
+
+            // Defensor frena / retrocede levemente tambaleándose
+            const defT = Math.min(1, t * 1.25);
+            const wobble = Math.sin(t * Math.PI * 5) * 2.5 * (1 - t);
+            const dfx = Phaser.Math.Linear(defStart.x, defEnd.x, defT) + wobble;
+            const dfy = Phaser.Math.Linear(defStart.y, defEnd.y, defT);
+            defender.setPosition(dfx, dfy);
+            defender.setDepth(20 + dfy * 0.01);
+
+            // Balón pegado a los pies del regateador
+            const bx = clamp(ax + attacker.facingX * 14, PLAYABLE_BOUNDS.minX, PLAYABLE_BOUNDS.maxX);
+            const by = clamp(ay + 6 + attacker.facingY * 14, PLAYABLE_BOUNDS.minY, PLAYABLE_BOUNDS.maxY);
+            this.ball.setPosition(bx, by);
+            this.ballGraphic.rotation += 0.28;
+
+            // Estela de regate
+            trailPoints.push({ x: ax, y: ay + 6 });
+            if (trailPoints.length > 9) trailPoints.shift();
+            if (trailPoints.length >= 2) {
+              for (let i = 1; i < trailPoints.length; i++) {
+                const frac = i / trailPoints.length;
+                this.duelFxGraphics.lineStyle(2 + frac * 5, fxColor, frac * (1 - t * 0.55) * 0.72);
+                this.duelFxGraphics.beginPath();
+                this.duelFxGraphics.moveTo(trailPoints[i - 1].x, trailPoints[i - 1].y);
+                this.duelFxGraphics.lineTo(trailPoints[i].x, trailPoints[i].y);
+                this.duelFxGraphics.strokePath();
+              }
+            }
+          } else {
+            // Entrada / choque hombro con hombro del defensor + retroceso del atacante
+            const lungeT = Math.min(1, t * 1.6);
+            const dfx = Phaser.Math.Linear(defStart.x, defEnd.x, lungeT);
+            const dfy = Phaser.Math.Linear(defStart.y, defEnd.y, lungeT);
+            const ddx = defEnd.x - defStart.x;
+            const ddy = defEnd.y - defStart.y;
+            const ddlen = Math.hypot(ddx, ddy);
+            if (ddlen > 0.2) {
+              defender.facingX = ddx / ddlen;
+              defender.facingY = ddy / ddlen;
+            }
+            defender.setPosition(dfx, dfy);
+            defender.setDepth(20 + dfy * 0.01);
+
+            const recoilT = Math.max(0, (t - 0.14) / 0.86);
+            const shake = Math.sin(t * Math.PI * 7) * 3 * (1 - t);
+            const ax = Phaser.Math.Linear(atkStart.x, atkEnd.x, recoilT) + shake;
+            const ay = Phaser.Math.Linear(atkStart.y, atkEnd.y, recoilT);
+            attacker.setPosition(ax, ay);
+            attacker.setDepth(20 + ay * 0.01);
+
+            // Balón pasa limpiamente a los pies del defensor
+            const bx = clamp(dfx + defender.facingX * 13, PLAYABLE_BOUNDS.minX, PLAYABLE_BOUNDS.maxX);
+            const by = clamp(dfy + 6 + defender.facingY * 13, PLAYABLE_BOUNDS.minY, PLAYABLE_BOUNDS.maxY);
+            this.ball.setPosition(bx, by);
+            this.ballGraphic.rotation -= 0.24;
+
+            // Chispas de choque / impacto en el punto de contacto
+            if (t < 0.72) {
+              const sparkFrac = t / 0.72;
+              const radius = 8 + sparkFrac * 26;
+              const alpha = (1 - sparkFrac) * 0.92;
+              this.duelFxGraphics.lineStyle(2.8, 0xfef08a, alpha);
+              this.duelFxGraphics.strokeCircle(midX, midY, radius * 0.75);
+              for (let k = 0; k < 6; k++) {
+                const ang = (k / 6) * Math.PI * 2 + 0.35;
+                const r0 = radius * 0.45;
+                const r1 = radius;
+                this.duelFxGraphics.lineStyle(2.4, k % 2 === 0 ? 0xfacc15 : fxColor, alpha);
+                this.duelFxGraphics.beginPath();
+                this.duelFxGraphics.moveTo(midX + Math.cos(ang) * r0, midY + Math.sin(ang) * r0);
+                this.duelFxGraphics.lineTo(midX + Math.cos(ang) * r1, midY + Math.sin(ang) * r1);
+                this.duelFxGraphics.strokePath();
+              }
+            }
+          }
+
+          // Animación del cartel flotante ¡REGATE! / ¡ROBO!
+          const popScale = t < 0.25 ? Phaser.Math.Linear(0.65, 1.12, t / 0.25) : Phaser.Math.Linear(1.12, 1.0, (t - 0.25) / 0.75);
+          banner.setScale(popScale);
+          banner.setPosition(midX, midY - 34 - t * 22);
+          banner.setAlpha(t > 0.72 ? (1 - t) / 0.28 : 1);
+        },
+        onComplete: () => {
+          this.duelFxGraphics.clear();
+          banner.destroy();
+          resolve();
+        },
+      });
+    });
   }
 
   private resolveAndShowFieldDuel(
@@ -1722,6 +1958,7 @@ export class MatchScene extends Phaser.Scene {
     defenderChoice: DuelChoice,
     userRole: 'attacker' | 'defender',
     precomputedResult?: DuelResult,
+    isNormalDuel = false,
   ): void {
     const result =
       precomputedResult ??
@@ -1798,7 +2035,7 @@ export class MatchScene extends Phaser.Scene {
         defender.profile,
         result,
         userWon,
-        DUEL_RESULT_DISPLAY_MS,
+        isNormalDuel ? NORMAL_DUEL_RESULT_DISPLAY_MS : DUEL_RESULT_DISPLAY_MS,
         finalize,
         usageResults,
       );
@@ -2610,7 +2847,7 @@ export class MatchScene extends Phaser.Scene {
         keeper.profile,
         result,
         userWon,
-        result.isGoal ? 1650 : DUEL_RESULT_DISPLAY_MS,
+        result.isGoal ? 1300 : DUEL_RESULT_DISPLAY_MS,
         finalize,
         usageResults,
       );
@@ -2664,6 +2901,17 @@ export class MatchScene extends Phaser.Scene {
         subtitle: `${this.activeMatchSetup.homeTeamName} · 11 titulares + ${this.blueBench.length} suplentes`,
         resumeLabel,
         onReturnToMenu: this.onReturnToMenuCallback ?? undefined,
+        durationMode: this.matchDurationMode,
+        onDurationModeChange: (nextMode) => {
+          this.matchDurationMode = nextMode;
+          saveMatchDurationMode(nextMode);
+          const nextCap = getHalfDurationSeconds(nextMode);
+          if (this.remainingSeconds > nextCap) {
+            this.remainingSeconds = nextCap;
+            this.lastDisplayedSecond = nextCap;
+            this.topHud?.setTime(nextCap);
+          }
+        },
       },
       (starterIdx, benchIdx) => {
         this.performBlueSubstitution(starterIdx, benchIdx);
@@ -2750,9 +2998,10 @@ export class MatchScene extends Phaser.Scene {
 
   private startSecondHalf(): void {
     this.performAiHalftimeSubs();
+    const halfSecs = getHalfDurationSeconds(this.matchDurationMode);
     this.currentHalf = 2;
-    this.remainingSeconds = HALF_DURATION_SECONDS;
-    this.lastDisplayedSecond = HALF_DURATION_SECONDS;
+    this.remainingSeconds = halfSecs;
+    this.lastDisplayedSecond = halfSecs;
     this.topHud?.setHalf(2);
     this.topHud?.setTime(this.remainingSeconds);
     this.topHud?.hideDuel();

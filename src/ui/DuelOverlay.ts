@@ -20,6 +20,7 @@ import type {
   ShotDuelResult,
 } from '../core/duelEngine';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
+import type { MatchDurationMode } from '../core/matchTypes';
 import { renderPixelPortraitHtml } from './TopScreenHud';
 
 const ELEMENT_LABELS: Record<Element, { label: string; cssClass: string }> = {
@@ -196,6 +197,8 @@ export interface BenchModalOptions {
   readonly subtitle: string;
   readonly resumeLabel: string;
   readonly onReturnToMenu?: () => void;
+  readonly durationMode?: MatchDurationMode;
+  readonly onDurationModeChange?: (mode: MatchDurationMode) => void;
 }
 
 export class DuelOverlay {
@@ -635,10 +638,15 @@ export class DuelOverlay {
       </div>
     `;
 
-    this.timeoutId = window.setTimeout(() => {
+    let settled = false;
+    const finishNow = (): void => {
+      if (settled) return;
+      settled = true;
       this.close();
       onDone();
-    }, durationMs);
+    };
+    this.container.querySelector('[data-role="shot-block-result"]')?.addEventListener('click', finishNow);
+    this.timeoutId = window.setTimeout(finishNow, durationMs);
   }
 
   public openKeeperMenu(
@@ -809,10 +817,15 @@ export class DuelOverlay {
       </div>
     `;
 
-    this.timeoutId = window.setTimeout(() => {
+    let settled = false;
+    const finishNow = (): void => {
+      if (settled) return;
+      settled = true;
       this.close();
       onDone();
-    }, durationMs);
+    };
+    this.container.querySelector('[data-role="goal-celebration"]')?.addEventListener('click', finishNow);
+    this.timeoutId = window.setTimeout(finishNow, durationMs);
   }
 
   public showUserKickoffReadyBar(
@@ -1000,6 +1013,7 @@ export class DuelOverlay {
 
     let selectedStarterIdx: number | null = null;
     let selectedBenchIdx: number | null = null;
+    let currentDurationMode: MatchDurationMode = options.durationMode ?? 'normal';
     let feedbackText = 'Selecciona un titular y un suplente para realizar el cambio.';
 
     const renderRow = (
@@ -1056,6 +1070,16 @@ export class DuelOverlay {
             </div>
             <div class="bench-header-actions">
               ${
+                options.onDurationModeChange
+                  ? `
+                    <div class="bench-duration-toggle" role="group" aria-label="Duración del partido">
+                      <button type="button" class="bench-dur-btn ${currentDurationMode === 'short' ? 'is-active' : ''}" data-bench-duration="short" title="1:30 por parte">⚡ 1:30</button>
+                      <button type="button" class="bench-dur-btn ${currentDurationMode === 'normal' ? 'is-active' : ''}" data-bench-duration="normal" title="2:30 por parte">⚽ 2:30</button>
+                    </div>
+                  `
+                  : ''
+              }
+              ${
                 options.onReturnToMenu
                   ? '<button type="button" class="duel-btn duel-btn--pass bench-menu-btn" data-action="BENCH_TO_MENU"><span class="duel-btn-label">🏠 Menú</span></button>'
                   : ''
@@ -1099,6 +1123,22 @@ export class DuelOverlay {
             this.close();
             options.onReturnToMenu?.();
           });
+      }
+      if (options.onDurationModeChange) {
+        this.container.querySelectorAll<HTMLButtonElement>('[data-bench-duration]').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            const next = btn.dataset.benchDuration as MatchDurationMode | undefined;
+            if (next === 'short' || next === 'normal') {
+              currentDurationMode = next;
+              options.onDurationModeChange?.(next);
+              feedbackText =
+                next === 'short'
+                  ? '⏱ Duración ajustada a Corto (1:30 por parte).'
+                  : '⏱ Duración ajustada a Normal (2:30 por parte).';
+              render();
+            }
+          });
+        });
       }
 
       const buttons = this.container.querySelectorAll<HTMLButtonElement>('[data-bench-kind]');
@@ -1318,12 +1358,20 @@ export class DuelOverlay {
     `;
 
     const hasEvolution = usageResults.some((item) => item.evolved);
-    const displayTime = hasEvolution ? Math.max(durationMs, 3000) : durationMs;
+    const displayTime = hasEvolution ? Math.max(durationMs, 2600) : durationMs;
 
-    this.timeoutId = window.setTimeout(() => {
+    let settled = false;
+    const finishNow = (): void => {
+      if (settled) return;
+      settled = true;
       this.close();
       onDone();
-    }, displayTime);
+    };
+    this.container.querySelector('.duel-result-card')?.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest('details')) return;
+      finishNow();
+    });
+    this.timeoutId = window.setTimeout(finishNow, displayTime);
   }
 
   public showShotResult(
@@ -1386,12 +1434,20 @@ export class DuelOverlay {
     `;
 
     const hasEvolution = usageResults.some((item) => item.evolved);
-    const displayTime = hasEvolution ? Math.max(durationMs, 3000) : durationMs;
+    const displayTime = hasEvolution ? Math.max(durationMs, 2600) : durationMs;
 
-    this.timeoutId = window.setTimeout(() => {
+    let settled = false;
+    const finishNow = (): void => {
+      if (settled) return;
+      settled = true;
       this.close();
       onDone();
-    }, displayTime);
+    };
+    this.container.querySelector('.duel-result-card')?.addEventListener('click', (ev) => {
+      if ((ev.target as HTMLElement | null)?.closest('details')) return;
+      finishNow();
+    });
+    this.timeoutId = window.setTimeout(finishNow, displayTime);
   }
 
   public close(): void {
