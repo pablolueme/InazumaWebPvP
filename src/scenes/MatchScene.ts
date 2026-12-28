@@ -5,10 +5,13 @@ import {
   chooseKeeperAction,
   chooseRivalAttackAction,
   chooseRivalDuelAction,
+  getHissatsuDisplayName,
   resolveDuel,
   resolveShotDuel,
 } from '../core/duelEngine';
-import type { DuelChoice, ShotChoice } from '../core/duelEngine';
+import type { DuelChoice, Hissatsu, ShotChoice } from '../core/duelEngine';
+import { defaultHissatsuProgress } from '../core/hissatsuProgress';
+import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import {
   PLAYABLE_BOUNDS,
   VERTICAL_PITCH,
@@ -17,7 +20,20 @@ import {
   distanceBetween,
 } from '../core/matchTypes';
 import type { RectBounds, Vec2 } from '../core/matchTypes';
-import { createBlueSquad, createRedSquad } from '../data/samplePlayers';
+import {
+  createPvpPresetMatch,
+  getPlayerSpriteUrl,
+  loadRomDatabase,
+  loadRomSpriteManifest,
+} from '../data/romDatabase';
+import type {
+  PvpMatchSetup,
+  PvpPlayerBlueprint,
+  PvpPresetId,
+  RomDatabase,
+  RomSpriteManifest,
+  SpriteAnimName,
+} from '../data/romDatabase';
 import type { DuelOverlay } from '../ui/DuelOverlay';
 import type { TopScreenHud } from '../ui/TopScreenHud';
 import { PlayerEntity } from './PlayerEntity';
@@ -40,30 +56,39 @@ const COLORS = {
 } as const;
 
 const GRAB_PLAYER_RADIUS = 38;
-const PATH_SAMPLE_DISTANCE = 14;
+const CARRIER_PASS_DEADZONE_RADIUS = 56;
+const ROUTE_DRAG_MIN_PX = 14;
+const PATH_SAMPLE_DISTANCE = 12;
 const GOAL_CLICK_MARGIN = 35;
 
-const MAX_PASS_RANGE = 420;
-const PASS_MAGNET_RADIUS = 95;
+const MAX_PASS_RANGE = 320;
+const PASS_MAGNET_RADIUS = 78;
 const BALL_PICKUP_RADIUS = 26;
-const BALL_FRICTION_RATE = 2.1;
+const BALL_FRICTION_RATE = 2.2;
 const GK_AUTO_PASS_DELAY_MS = 300;
 
-// Velocidades automáticas muy pausadas frente a los 105-115 px/s de la ruta manual
-const AUTO_ADVANCE_SPEED_PX = 35;
-const TEAMMATE_SUPPORT_SPEED_PX = 28;
-const RIVAL_ZONE_SPEED_PX = 28;
-const RIVAL_PRESS_SPEED_PX = 72;
-const RIVAL_CARRY_SPEED_PX = 40;
-const RIVAL_PRESS_RADIUS = 460;
+// Velocidades automáticas equilibradas para el campo compacto 1500x2100
+const AUTO_ADVANCE_SPEED_PX = 38;
+const TEAMMATE_SUPPORT_SPEED_PX = 34;
+const TEAMMATE_CATCHUP_SPEED_PX = 48;
+const LOOSE_BALL_CHASE_SPEED_PX = 96;
+const RIVAL_ZONE_SPEED_PX = 32;
+const RIVAL_CATCHUP_SPEED_PX = 44;
+const RIVAL_PRESS_SPEED_PX = 76;
+const RIVAL_CARRY_SPEED_PX = 46;
+const RIVAL_PRESS_RADIUS = 330;
+const RIVAL_SHOT_ZONE_DEPTH = 260;
 
-const DUEL_TRIGGER_DISTANCE = 50;
+const DUEL_TRIGGER_DISTANCE = 44;
 const COUNTER_WINDOW_MS = 1000;
-const DUEL_RESULT_DISPLAY_MS = 2300;
-const WINNER_IMMUNITY_MS = 1500;
-const LOSER_STUN_MS = 2000;
-const BASE_CAMERA_ZOOM = 1.3;
+const DUEL_RESULT_DISPLAY_MS = 2000;
+const GOAL_CELEBRATION_DISPLAY_MS = 2100;
+const WINNER_IMMUNITY_MS = 2800;
+const LOSER_STUN_MS = 2200;
+const BASE_CAMERA_ZOOM = 1.25;
 
+const PITCH_LEFT = VERTICAL_PITCH.fieldX;
+const PITCH_RIGHT = VERTICAL_PITCH.fieldX + VERTICAL_PITCH.fieldWidth;
 const PITCH_CX = VERTICAL_PITCH.fieldX + VERTICAL_PITCH.fieldWidth / 2;
 const PITCH_CY = VERTICAL_PITCH.fieldY + VERTICAL_PITCH.fieldHeight / 2;
 const PITCH_TOP = VERTICAL_PITCH.fieldY;
@@ -101,15 +126,27 @@ export class MatchScene extends Phaser.Scene {
   private gkPassScheduledAt: number | null = null;
 
   private cameraTarget: Phaser.GameObjects.GameObject | null = null;
+  private isFreeCameraActive = false;
+  private isFreeCameraDragging = false;
+  private cameraPanLastScreen: Vec2 = { x: 0, y: 0 };
 
   private pathGraphics!: Phaser.GameObjects.Graphics;
   private passAimGraphics!: Phaser.GameObjects.Graphics;
   private aimMode: AimMode = 'none';
   private dragCandidatePlayer: PlayerEntity | null = null;
   private draftPath: Vec2[] = [];
+  private routeDragLength = 0;
   private passAimWorld: Vec2 = { x: PITCH_CX, y: PITCH_CY };
 
   private isDuelActive = false;
+  private isMatchReady = false;
+  private isSceneShutdown = false;
+  private romDb: RomDatabase | null = null;
+  private spriteManifest: RomSpriteManifest | null = null;
+  private activePresetId: PvpPresetId = 'balanced';
+  private activeMatchSetup: PvpMatchSetup | null = null;
+  private setupToken = 0;
+  private readonly hissatsuProgress = defaultHissatsuProgress;
   private homeScore = 0;
   private awayScore = 0;
 
@@ -124,8 +161,15 @@ export class MatchScene extends Phaser.Scene {
   }
 
   public create(): void {
+    this.isSceneShutdown = false;
+    this.isMatchReady = false;
+
     const hudCandidate = this.registry.get('topHud') as TopScreenHud | undefined;
     const overlayCandidate = this.registry.get('duelOverlay') as DuelOverlay | undefined;
+    const romDbPromise = this.registry.get('romDbPromise') as Promise<RomDatabase | null> | undefined;
+    const spriteManifestPromise = this.registry.get('spriteManifestPromise') as
+      | Promise<RomSpriteManifest | null>
+      | undefined;
     this.topHud = hudCandidate ?? null;
     this.duelOverlay = overlayCandidate ?? null;
 
@@ -141,13 +185,186 @@ export class MatchScene extends Phaser.Scene {
     this.passAimGraphics = this.add.graphics();
     this.passAimGraphics.setDepth(12);
 
-    // 3. Crear equipos 5v5 con stats reales de IE2 y posiciones base
-    this.bluePlayers = createBlueSquad().map((bp) => {
+    this.ball = this.createBall(PITCH_CX, PITCH_CY);
+    this.ball.setScale(0.82);
+    this.ball.setDepth(25);
+
+    // 3. Configurar cámara con límites del campo compacto y zoom base 1.25
+    this.cameras.main.setBounds(0, 0, VERTICAL_PITCH.worldWidth, VERTICAL_PITCH.worldHeight);
+    this.applyResponsiveCameraZoom(this.scale.width, this.scale.height);
+    this.cameras.main.centerOn(PITCH_CX, PITCH_CY);
+
+    // Desactivar menú contextual en el canvas para cámara libre con clic derecho
+    this.input.mouse?.disableContextMenu();
+    const handleSpaceKey = (): void => {
+      if (this.isFreeCameraActive) {
+        this.releaseFreeCamera();
+      }
+    };
+    this.input.keyboard?.on('keydown-SPACE', handleSpaceKey);
+
+    this.scale.on('resize', this.handleScaleResize, this);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.isSceneShutdown = true;
+      this.scale.off('resize', this.handleScaleResize, this);
+      this.input.keyboard?.off('keydown-SPACE', handleSpaceKey);
+      this.duelOverlay?.close();
+      this.topHud?.hideDuel();
+      this.topHud?.setFreeCameraActive(false);
+    });
+
+    // 4. Selector rápido entre presets PvP (`Equilibrado` / `Top/Roto`)
+    this.topHud?.onPresetChange((presetId) => {
+      this.switchPreset(presetId);
+    });
+
+    // 5. Configurar controles: 1º Clic portería (Tiro), 2º Jugador azul (Ruta), 3º Césped (Pase)
+    this.setupControls();
+
+    // 6. Cargar base de datos real de la ROM y manifiesto de sprites chibi
+    void Promise.all([
+      romDbPromise ?? loadRomDatabase(),
+      spriteManifestPromise ?? loadRomSpriteManifest(),
+    ]).then(([db, manifest]) => {
+      if (this.isSceneShutdown) {
+        return;
+      }
+      this.romDb = db;
+      this.spriteManifest = manifest;
+      this.applyMatchSetup(this.activePresetId);
+    });
+  }
+
+  private switchPreset(presetId: PvpPresetId): void {
+    this.activePresetId = presetId;
+    if (!this.isMatchReady) {
+      return;
+    }
+
+    this.duelOverlay?.close();
+    this.topHud?.hideDuel();
+    this.isDuelActive = false;
+    this.applyMatchSetup(presetId);
+  }
+
+  private getSpriteTextureKey(bp: PvpPlayerBlueprint, kit: 'home' | 'away'): string | undefined {
+    if (!this.spriteManifest || bp.romId === undefined) {
+      return undefined;
+    }
+    const manifestKey = `${bp.romId}_${kit}`;
+    return this.spriteManifest.sprites[manifestKey] ? `ie2-spr-${manifestKey}` : undefined;
+  }
+
+  private registerSpriteAnimations(textureKey: string): void {
+    if (!this.spriteManifest || !this.textures.exists(textureKey)) {
+      return;
+    }
+
+    this.textures.get(textureKey).setFilter(Phaser.Textures.FilterMode.NEAREST);
+
+    const animEntries = Object.entries(this.spriteManifest.animations) as Array<
+      [SpriteAnimName, RomSpriteManifest['animations'][SpriteAnimName]]
+    >;
+
+    for (const [animName, spec] of animEntries) {
+      const fullKey = `${textureKey}:${animName}`;
+      if (this.anims.exists(fullKey)) {
+        continue;
+      }
+      this.anims.create({
+        key: fullKey,
+        frames: spec.frames.map((step) => ({
+          key: textureKey,
+          frame: step.frame,
+          duration: step.durationMs,
+        })),
+        repeat: spec.repeat,
+      });
+    }
+  }
+
+  private applyMatchSetup(presetId: PvpPresetId): void {
+    const token = ++this.setupToken;
+    this.isMatchReady = false;
+
+    const setup = createPvpPresetMatch(this.romDb, presetId, {
+      playerProgressManager: this.hissatsuProgress,
+    });
+
+    const neededTextures: Array<{ textureKey: string; file: string }> = [];
+    if (this.spriteManifest) {
+      const seen = new Set<string>();
+      const collect = (squad: readonly PvpPlayerBlueprint[], kit: 'home' | 'away'): void => {
+        for (const bp of squad) {
+          if (bp.romId === undefined) {
+            continue;
+          }
+          const manifestKey = `${bp.romId}_${kit}`;
+          const entry = this.spriteManifest?.sprites[manifestKey];
+          if (!entry) {
+            continue;
+          }
+          const textureKey = `ie2-spr-${manifestKey}`;
+          if (seen.has(textureKey)) {
+            continue;
+          }
+          seen.add(textureKey);
+          neededTextures.push({ textureKey, file: entry.file });
+        }
+      };
+      collect(setup.blueSquad, 'home');
+      collect(setup.redSquad, 'away');
+    }
+
+    let queuedAny = false;
+    if (this.spriteManifest) {
+      const { frameWidth, frameHeight } = this.spriteManifest.meta;
+      for (const item of neededTextures) {
+        if (!this.textures.exists(item.textureKey)) {
+          this.load.spritesheet(item.textureKey, getPlayerSpriteUrl(item.file), {
+            frameWidth,
+            frameHeight,
+          });
+          queuedAny = true;
+        }
+      }
+    }
+
+    const finalizeSpawn = (): void => {
+      if (this.isSceneShutdown || token !== this.setupToken) {
+        return;
+      }
+      for (const item of neededTextures) {
+        this.registerSpriteAnimations(item.textureKey);
+      }
+      this.spawnMatchEntities(setup);
+    };
+
+    if (queuedAny) {
+      this.load.once(Phaser.Loader.Events.COMPLETE, finalizeSpawn);
+      this.load.start();
+    } else {
+      finalizeSpawn();
+    }
+  }
+
+  private spawnMatchEntities(setup: PvpMatchSetup): void {
+    for (const player of this.allPlayers) {
+      player.destroy();
+    }
+    this.bluePlayers = [];
+    this.redPlayers = [];
+    this.allPlayers = [];
+
+    this.activeMatchSetup = setup;
+
+    this.bluePlayers = setup.blueSquad.map((bp) => {
       const entity = new PlayerEntity(this, bp.spawnX, bp.spawnY, {
         profile: bp.profile,
         team: 'player',
         homeX: bp.homeX,
         homeY: bp.homeY,
+        spriteKey: this.getSpriteTextureKey(bp, 'home'),
         facingX: 0,
         facingY: -1,
       });
@@ -155,12 +372,13 @@ export class MatchScene extends Phaser.Scene {
       return entity;
     });
 
-    this.redPlayers = createRedSquad().map((bp) => {
+    this.redPlayers = setup.redSquad.map((bp) => {
       const entity = new PlayerEntity(this, bp.spawnX, bp.spawnY, {
         profile: bp.profile,
         team: 'rival',
         homeX: bp.homeX,
         homeY: bp.homeY,
+        spriteKey: this.getSpriteTextureKey(bp, 'away'),
         facingX: 0,
         facingY: 1,
       });
@@ -172,34 +390,55 @@ export class MatchScene extends Phaser.Scene {
     this.blueKeeper = this.bluePlayers.find((p) => p.role === 'POR') ?? this.bluePlayers[0];
     this.redKeeper = this.redPlayers.find((p) => p.role === 'POR') ?? this.redPlayers[0];
 
-    const initialSelected =
-      this.bluePlayers.find((p) => p.entityId === 'blue-jude') ?? this.bluePlayers[0];
+    this.homeScore = 0;
+    this.awayScore = 0;
+    this.remainingSeconds = 30 * 60;
+    this.lastDisplayedSecond = 30 * 60;
+    this.ballCarrier = null;
+    this.ballVx = 0;
+    this.ballVy = 0;
+    this.lastPasser = null;
+    this.gkPassScheduledAt = null;
+    this.aimMode = 'none';
+    this.dragCandidatePlayer = null;
+    this.draftPath = [];
+    this.pathGraphics.clear();
+    this.passAimGraphics.clear();
+    this.ball.setPosition(PITCH_CX, PITCH_CY);
+
+    const initialSelected = this.pickDefaultSelectedPlayer();
     this.setSelectedPlayer(initialSelected);
+    this.cameraTarget = null;
+    this.cameras.main.centerOn(initialSelected.x, initialSelected.y);
+    this.setCameraFollowTarget(initialSelected);
 
-    this.ball = this.createBall(PITCH_CX, PITCH_CY);
-    this.ball.setScale(0.82);
-    this.ball.setDepth(25);
+    this.topHud?.setTeamNames(setup.homeTeamName, setup.awayTeamName);
+    this.topHud?.setScore(this.homeScore, this.awayScore);
+    this.topHud?.setTime(this.remainingSeconds);
+    this.topHud?.setPresetState(setup.presetId, setup.subtitle, setup.usedRomData);
+    this.topHud?.setSelectedPlayer(initialSelected.profile);
+    this.topHud?.setFreeCameraActive(false);
+    this.topHud?.setStatus(
+      'Clic izq.+arrastrar: ruta · Clic césped: pase · Clic der.+arrastrar: cámara libre.',
+    );
 
-    // 4. Configurar cámara con límites 2200x3200, zoom 1.3 y seguimiento suave (lerp 0.1)
-    this.cameras.main.setBounds(0, 0, VERTICAL_PITCH.worldWidth, VERTICAL_PITCH.worldHeight);
-    this.applyResponsiveCameraZoom(this.scale.width, this.scale.height);
-    this.cameras.main.centerOn(this.selectedPlayer.x, this.selectedPlayer.y);
-    this.setCameraFollowTarget(this.selectedPlayer);
+    this.isFreeCameraActive = false;
+    this.isFreeCameraDragging = false;
+    this.isMatchReady = true;
+  }
 
-    this.scale.on('resize', this.handleScaleResize, this);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
-      this.scale.off('resize', this.handleScaleResize, this);
-      this.duelOverlay?.close();
-      this.topHud?.hideDuel();
-    });
-
-    // 5. Configurar controles: 1º Clic portería (Tiro), 2º Jugador azul (Ruta), 3º Césped (Pase)
-    this.setupControls();
+  private pickDefaultSelectedPlayer(): PlayerEntity {
+    return (
+      this.bluePlayers.find((p) => p.role === 'MC' && p.profile.romId === 29) ??
+      this.bluePlayers.find((p) => p.role === 'MC') ??
+      this.bluePlayers.find((p) => p.role !== 'POR') ??
+      this.bluePlayers[0]
+    );
   }
 
   public override update(_time: number, delta: number): void {
-    // Pausar completamente la acción del partido mientras haya un duelo en curso
-    if (this.isDuelActive) {
+    // Pausar completamente la acción mientras cargan los datos o haya un duelo en curso
+    if (!this.isMatchReady || this.isDuelActive) {
       return;
     }
 
@@ -209,17 +448,29 @@ export class MatchScene extends Phaser.Scene {
     // Si un portero tiene el balón, ejecuta su pase automático tras 300ms
     this.updateGoalkeeperAutoPass(now);
 
+    // Si el balón está suelto, el jugador más cercano de cada equipo corre a por él
+    const blueLooseBallChaser =
+      this.ballCarrier === null
+        ? this.findClosestLooseBallChaser(this.bluePlayers, now, true)
+        : null;
+    const redLooseBallChaser =
+      this.ballCarrier === null
+        ? this.findClosestLooseBallChaser(this.redPlayers, now, false)
+        : null;
+
     // Determinar qué único rival rojo presiona al portador del balón
     const pressingRival = this.findPressingRival(now);
 
-    // Actualizar equipo azul
+    // Actualizar equipo azul (11 jugadores con basculación en bloque)
     let carrierMoved = false;
     for (const blue of this.bluePlayers) {
       const bounds = blue.role === 'POR' ? BLUE_GK_BOUNDS : PLAYABLE_BOUNDS;
       if (blue.role === 'POR') {
         blue.clearManualPath();
       }
-      const autoTarget = blue.hasManualPath() ? null : this.computeBlueAutoTarget(blue);
+      const autoTarget = blue.hasManualPath()
+        ? null
+        : this.computeBlueAutoTarget(blue, blueLooseBallChaser);
       const moved = blue.updateEntity(deltaSeconds, bounds, now, autoTarget);
       if (this.ballCarrier === blue) {
         carrierMoved = moved;
@@ -227,13 +478,13 @@ export class MatchScene extends Phaser.Scene {
       blue.setDepth(20 + blue.y * 0.01);
     }
 
-    // Actualizar equipo rojo
+    // Actualizar equipo rojo (11 jugadores con basculación en bloque)
     for (const red of this.redPlayers) {
       const bounds = red.role === 'POR' ? RED_GK_BOUNDS : PLAYABLE_BOUNDS;
       if (red.role === 'POR') {
         red.clearManualPath();
       }
-      const autoTarget = this.computeRedAutoTarget(red, pressingRival);
+      const autoTarget = this.computeRedAutoTarget(red, pressingRival, redLooseBallChaser);
       const moved = red.updateEntity(deltaSeconds, bounds, now, autoTarget);
       if (this.ballCarrier === red) {
         carrierMoved = moved;
@@ -247,7 +498,7 @@ export class MatchScene extends Phaser.Scene {
     // Comprobar disparo de duelo (única forma de cambiar posesión si alguien tiene el balón)
     this.checkDuelTrigger(now);
 
-    // Cámara sigue suavemente al portador, al balón en pase o al jugador seleccionado
+    // Cámara sigue suavemente al portador/balón salvo mientras el usuario usa cámara libre
     this.updateCameraFollow();
 
     // Redibujar rutas amarillas y línea azul/roja de rango de pase
@@ -263,13 +514,19 @@ export class MatchScene extends Phaser.Scene {
     for (const blue of this.bluePlayers) {
       blue.setSelected(blue === player);
     }
+    this.topHud?.setSelectedPlayer(player.profile);
   }
 
   private assignBallCarrier(player: PlayerEntity, now: number): void {
+    const previousCarrier = this.ballCarrier;
     this.ballCarrier = player;
     this.ballVx = 0;
     this.ballVy = 0;
     this.lastPasser = null;
+
+    if (previousCarrier !== player && this.isFreeCameraActive && !this.isFreeCameraDragging) {
+      this.releaseFreeCamera();
+    }
 
     if (player.team === 'player' && player.role !== 'POR') {
       this.setSelectedPlayer(player);
@@ -281,6 +538,43 @@ export class MatchScene extends Phaser.Scene {
     } else {
       this.gkPassScheduledAt = null;
     }
+  }
+
+  private releaseFreeCamera(): void {
+    this.isFreeCameraDragging = false;
+    this.isFreeCameraActive = false;
+    this.cameraTarget = null;
+    this.topHud?.setFreeCameraActive(false);
+    this.updateCameraFollow();
+  }
+
+  private findClosestLooseBallChaser(
+    squad: readonly PlayerEntity[],
+    now: number,
+    skipManualPath: boolean,
+  ): PlayerEntity | null {
+    const ballPos: Vec2 = { x: this.ball.x, y: this.ball.y };
+    let closest: PlayerEntity | null = null;
+    let closestDist = Number.POSITIVE_INFINITY;
+
+    for (const player of squad) {
+      if (player.role === 'POR' || player.isStunned(now)) {
+        continue;
+      }
+      if (skipManualPath && player.hasManualPath()) {
+        continue;
+      }
+      if (player === this.lastPasser && now < this.passIgnoreUntil) {
+        continue;
+      }
+      const dist = distanceBetween({ x: player.x, y: player.y }, ballPos);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closest = player;
+      }
+    }
+
+    return closest;
   }
 
   private updateGoalkeeperAutoPass(now: number): void {
@@ -335,11 +629,14 @@ export class MatchScene extends Phaser.Scene {
       { x: bestMate.x, y: bestMate.y },
       now,
       true,
-      Math.max(MAX_PASS_RANGE, 640),
+      Math.max(MAX_PASS_RANGE, 480),
     );
   }
 
-  private computeBlueAutoTarget(player: PlayerEntity): AutoMoveTarget | null {
+  private computeBlueAutoTarget(
+    player: PlayerEntity,
+    looseBallChaser: PlayerEntity | null,
+  ): AutoMoveTarget | null {
     // Portero azul fijo dentro de su área pequeña y nunca avanza con el balón
     if (player.role === 'POR') {
       if (this.ballCarrier === player) {
@@ -352,22 +649,42 @@ export class MatchScene extends Phaser.Scene {
       };
     }
 
-    // Portador azul sin ruta manual: avanza muy pausado (~35 px/s) hacia portería rival
+    // Portador azul sin ruta manual: avanza pausado hacia portería rival
     if (this.ballCarrier === player) {
       return {
         x: PITCH_CX,
-        y: PITCH_TOP + 125,
+        y: PITCH_TOP + 110,
         speedPxPerSec: AUTO_ADVANCE_SPEED_PX,
       };
     }
 
-    // Compañeros sin ruta manual acompañan la altura del balón (~28 px/s) en su carril (homeX)
+    // Si el balón está suelto, el jugador azul más cercano corre a recogerlo
+    if (this.ballCarrier === null && player === looseBallChaser) {
+      return {
+        x: this.ball.x,
+        y: this.ball.y,
+        speedPxPerSec: LOOSE_BALL_CHASE_SPEED_PX,
+      };
+    }
+
+    // Basculación táctica en bloque: todo el 11v11 sube y baja en bloque según la Y del balón
     const ballShiftY = this.ball.y - PITCH_CY;
-    const targetY = clamp(player.homeY + ballShiftY * 0.55, PITCH_TOP + 160, PITCH_BOTTOM - 200);
+    const shiftFactor = this.ballCarrier?.team === 'player' ? 0.66 : 0.56;
+    const targetX = clamp(
+      player.homeX + (this.ball.x - PITCH_CX) * 0.14,
+      PITCH_LEFT + 38,
+      PITCH_RIGHT - 38,
+    );
+    const targetY = clamp(
+      player.homeY + ballShiftY * shiftFactor,
+      PITCH_TOP + 120,
+      PITCH_BOTTOM - 135,
+    );
+    const dist = distanceBetween({ x: player.x, y: player.y }, { x: targetX, y: targetY });
     return {
-      x: player.homeX,
+      x: targetX,
       y: targetY,
-      speedPxPerSec: TEAMMATE_SUPPORT_SPEED_PX,
+      speedPxPerSec: dist > 170 ? TEAMMATE_CATCHUP_SPEED_PX : TEAMMATE_SUPPORT_SPEED_PX,
     };
   }
 
@@ -401,6 +718,7 @@ export class MatchScene extends Phaser.Scene {
   private computeRedAutoTarget(
     rival: PlayerEntity,
     pressingRival: PlayerEntity | null,
+    looseBallChaser: PlayerEntity | null,
   ): AutoMoveTarget | null {
     // Portero rival fijo dentro de su área pequeña y nunca avanza con el balón
     if (rival.role === 'POR') {
@@ -418,12 +736,21 @@ export class MatchScene extends Phaser.Scene {
     if (this.ballCarrier === rival) {
       return {
         x: PITCH_CX,
-        y: PITCH_BOTTOM - 160,
+        y: PITCH_BOTTOM - 135,
         speedPxPerSec: RIVAL_CARRY_SPEED_PX,
       };
     }
 
-    // Solo el rival más cercano dentro del radio de acción presiona al portador/balón
+    // Si el balón está suelto, el rival más cercano corre a por él
+    if (this.ballCarrier === null && rival === looseBallChaser) {
+      return {
+        x: this.ball.x,
+        y: this.ball.y,
+        speedPxPerSec: RIVAL_PRESS_SPEED_PX,
+      };
+    }
+
+    // Solo el rival más cercano dentro del radio de acción presiona al portador
     if (rival === pressingRival) {
       const chaseX = this.ballCarrier ? this.ballCarrier.x : this.ball.x;
       const chaseY = this.ballCarrier ? this.ballCarrier.y : this.ball.y;
@@ -434,13 +761,24 @@ export class MatchScene extends Phaser.Scene {
       };
     }
 
-    // Resto de rivales mantienen su zona sin apelmazarse
+    // Resto del bloque rival bascula manteniendo su formación
     const ballShiftY = this.ball.y - PITCH_CY;
-    const targetY = clamp(rival.homeY + ballShiftY * 0.35, PITCH_TOP + 200, PITCH_BOTTOM - 260);
+    const shiftFactor = this.ballCarrier?.team === 'rival' ? 0.64 : 0.54;
+    const targetX = clamp(
+      rival.homeX + (this.ball.x - PITCH_CX) * 0.14,
+      PITCH_LEFT + 38,
+      PITCH_RIGHT - 38,
+    );
+    const targetY = clamp(
+      rival.homeY + ballShiftY * shiftFactor,
+      PITCH_TOP + 135,
+      PITCH_BOTTOM - 120,
+    );
+    const dist = distanceBetween({ x: rival.x, y: rival.y }, { x: targetX, y: targetY });
     return {
-      x: rival.homeX,
+      x: targetX,
       y: targetY,
-      speedPxPerSec: RIVAL_ZONE_SPEED_PX,
+      speedPxPerSec: dist > 170 ? RIVAL_CATCHUP_SPEED_PX : RIVAL_ZONE_SPEED_PX,
     };
   }
 
@@ -481,8 +819,8 @@ export class MatchScene extends Phaser.Scene {
       }
     }
 
-    // Si un rival rojo llega con el balón al área azul, lanza un duelo de tiro contra Mark
-    if (carrier.y >= PITCH_BOTTOM - 320 && !this.blueKeeper.isImmune(now)) {
+    // Si un rival rojo llega con el balón al área azul, lanza un duelo de tiro con control manual de nuestro portero
+    if (carrier.y >= PITCH_BOTTOM - RIVAL_SHOT_ZONE_DEPTH && !this.blueKeeper.isImmune(now)) {
       this.startRivalShotDuel(carrier, this.blueKeeper);
     }
   }
@@ -536,7 +874,7 @@ export class MatchScene extends Phaser.Scene {
       ) {
         const rivalTech = rivalChoice.hissatsu;
         this.topHud?.setStatus(
-          `¡CONTRAATAQUE! ${rivalEntity.playerName} usa ${rivalTech.name}. ¿Responder?`,
+          `¡CONTRAATAQUE! ${rivalEntity.playerName} usa ${getHissatsuDisplayName(rivalTech)}. ¿Responder?`,
         );
 
         this.duelOverlay?.openCounterWindow(
@@ -563,6 +901,18 @@ export class MatchScene extends Phaser.Scene {
     });
   }
 
+  private recordPlayerHissatsuUse(entity: PlayerEntity, tech: Hissatsu): HissatsuUseResult {
+    return this.hissatsuProgress.recordHissatsuUse(
+      entity.profile,
+      tech,
+      this.romDb?.evolutionCurves,
+      {
+        policy: this.activeMatchSetup?.evolutionRule,
+        persist: entity.team === 'player',
+      },
+    );
+  }
+
   private completeFieldDuel(
     attacker: PlayerEntity,
     defender: PlayerEntity,
@@ -579,6 +929,28 @@ export class MatchScene extends Phaser.Scene {
 
     applyDuelResourceCosts(attacker.profile, defender.profile, result);
 
+    // Registrar usos reales de supertécnicas del equipo del jugador y comprobar evoluciones
+    const usageResults: HissatsuUseResult[] = [];
+    if (
+      attacker.team === 'player' &&
+      attackerChoice.action === 'SUPERTECNICA' &&
+      attackerChoice.hissatsu
+    ) {
+      usageResults.push(this.recordPlayerHissatsuUse(attacker, attackerChoice.hissatsu));
+    }
+    if (
+      defender.team === 'player' &&
+      defenderChoice.action === 'SUPERTECNICA' &&
+      defenderChoice.hissatsu
+    ) {
+      usageResults.push(this.recordPlayerHissatsuUse(defender, defenderChoice.hissatsu));
+    }
+    for (const usage of usageResults) {
+      if (usage.evolved) {
+        this.topHud?.showEvolutionNotice(usage);
+      }
+    }
+
     const homeEntity = userRole === 'attacker' ? attacker : defender;
     const awayEntity = userRole === 'attacker' ? defender : attacker;
     const homeRoleTag = userRole === 'attacker' ? 'ATACANTE' : 'DEFENSOR';
@@ -586,6 +958,7 @@ export class MatchScene extends Phaser.Scene {
 
     this.topHud?.updateDuelStats(homeEntity.profile, awayEntity.profile, homeRoleTag, awayRoleTag);
     this.topHud?.setStatus(result.summaryText);
+    this.topHud?.setSelectedPlayer(this.selectedPlayer.profile);
 
     const userWon =
       (userRole === 'attacker' && result.winner === 'attacker') ||
@@ -604,6 +977,7 @@ export class MatchScene extends Phaser.Scene {
       loserEntity.applyStun(resumeNow, LOSER_STUN_MS);
 
       this.topHud?.hideDuel();
+      this.topHud?.setSelectedPlayer(this.selectedPlayer.profile);
       this.isDuelActive = false;
     };
 
@@ -615,6 +989,7 @@ export class MatchScene extends Phaser.Scene {
         userWon,
         DUEL_RESULT_DISPLAY_MS,
         finalize,
+        usageResults,
       );
     } else {
       finalize();
@@ -661,22 +1036,44 @@ export class MatchScene extends Phaser.Scene {
     const rivalShotTechs = shooter.profile.hissatsu.filter(
       (h) => h.type === 'TIRO' && shooter.profile.stats.pt >= h.ptCost,
     );
+    const strongestShot =
+      rivalShotTechs.length > 0
+        ? rivalShotTechs.reduce((best, cur) => (cur.basePower > best.basePower ? cur : best))
+        : undefined;
+
     const shooterChoice: ShotChoice =
-      rivalShotTechs.length > 0 && Math.random() < 0.6
-        ? { isHissatsu: true, hissatsu: rivalShotTechs[0] }
+      strongestShot && Math.random() < 0.68
+        ? { isHissatsu: true, hissatsu: strongestShot }
         : { isHissatsu: false };
 
-    const keeperChoice = chooseKeeperAction(keeper.profile, shooterChoice.isHissatsu);
+    const shotLabel =
+      shooterChoice.isHissatsu && shooterChoice.hissatsu
+        ? getHissatsuDisplayName(shooterChoice.hissatsu)
+        : 'Tiro Normal';
 
     this.topHud?.showDuel(
       keeper.profile,
       shooter.profile,
-      `¡Tiro rival! ${shooter.playerName} dispara contra ${keeper.playerName}.`,
+      `¡Tiro rival! ${shooter.playerName} dispara (${shotLabel}). ¡Elige la parada de ${keeper.shortName}!`,
       'PORTERO',
       'TIRADOR',
     );
 
-    this.completeShotDuel(shooter, keeper, shooterChoice, keeperChoice, distanceToGoal, false);
+    if (!this.duelOverlay) {
+      const fallbackKeeperChoice = chooseKeeperAction(keeper.profile, shooterChoice.isHissatsu);
+      this.completeShotDuel(shooter, keeper, shooterChoice, fallbackKeeperChoice, distanceToGoal, false);
+      return;
+    }
+
+    // Control manual total del portero del jugador
+    this.duelOverlay.openKeeperMenu(
+      keeper.profile,
+      shooter.profile,
+      shooterChoice,
+      (keeperChoice) => {
+        this.completeShotDuel(shooter, keeper, shooterChoice, keeperChoice, distanceToGoal, false);
+      },
+    );
   }
 
   private completeShotDuel(
@@ -697,12 +1094,27 @@ export class MatchScene extends Phaser.Scene {
 
     applyShotDuelResourceCosts(shooter.profile, keeper.profile, result);
 
+    // Registrar usos reales de supertécnicas de tiro / parada del equipo del jugador
+    const usageResults: HissatsuUseResult[] = [];
+    if (shooter.team === 'player' && shooterChoice.isHissatsu && shooterChoice.hissatsu) {
+      usageResults.push(this.recordPlayerHissatsuUse(shooter, shooterChoice.hissatsu));
+    }
+    if (keeper.team === 'player' && keeperChoice.isHissatsu && keeperChoice.hissatsu) {
+      usageResults.push(this.recordPlayerHissatsuUse(keeper, keeperChoice.hissatsu));
+    }
+    for (const usage of usageResults) {
+      if (usage.evolved) {
+        this.topHud?.showEvolutionNotice(usage);
+      }
+    }
+
     if (isPlayerShooting) {
       this.topHud?.updateDuelStats(shooter.profile, keeper.profile, 'TIRADOR', 'PORTERO');
     } else {
       this.topHud?.updateDuelStats(keeper.profile, shooter.profile, 'PORTERO', 'TIRADOR');
     }
     this.topHud?.setStatus(result.summaryText);
+    this.topHud?.setSelectedPlayer(this.selectedPlayer.profile);
 
     if (result.isGoal) {
       if (isPlayerShooting) {
@@ -715,7 +1127,7 @@ export class MatchScene extends Phaser.Scene {
 
     const userWon = isPlayerShooting ? result.isGoal : !result.isGoal;
 
-    const finalize = (): void => {
+    const resumeAfterGoalOrSave = (): void => {
       const resumeNow = this.time.now;
       this.topHud?.hideDuel();
       this.isDuelActive = false;
@@ -730,6 +1142,31 @@ export class MatchScene extends Phaser.Scene {
         this.assignBallCarrier(keeper, resumeNow);
         this.ball.setPosition(keeper.x, keeper.y);
       }
+      this.topHud?.setSelectedPlayer(this.selectedPlayer.profile);
+    };
+
+    const finalize = (): void => {
+      if (result.isGoal && this.duelOverlay) {
+        this.topHud?.hideDuel();
+        this.duelOverlay.showGoalCelebration(
+          {
+            scorer: shooter.profile,
+            homeTeamName: this.activeMatchSetup?.homeTeamName ?? 'RAIMON',
+            awayTeamName: this.activeMatchSetup?.awayTeamName ?? 'RIVAL',
+            homeScore: this.homeScore,
+            awayScore: this.awayScore,
+            isHomeGoal: isPlayerShooting,
+            shotTechName:
+              shooterChoice.isHissatsu && shooterChoice.hissatsu
+                ? getHissatsuDisplayName(shooterChoice.hissatsu)
+                : undefined,
+          },
+          GOAL_CELEBRATION_DISPLAY_MS,
+          resumeAfterGoalOrSave,
+        );
+        return;
+      }
+      resumeAfterGoalOrSave();
     };
 
     if (this.duelOverlay) {
@@ -738,8 +1175,9 @@ export class MatchScene extends Phaser.Scene {
         keeper.profile,
         result,
         userWon,
-        DUEL_RESULT_DISPLAY_MS,
+        result.isGoal ? 1650 : DUEL_RESULT_DISPLAY_MS,
         finalize,
+        usageResults,
       );
     } else {
       finalize();
@@ -747,8 +1185,8 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private resetForKickoff(now: number): void {
-    const blueSpecs = createBlueSquad();
-    const redSpecs = createRedSquad();
+    const blueSpecs = this.activeMatchSetup?.blueSquad ?? [];
+    const redSpecs = this.activeMatchSetup?.redSquad ?? [];
 
     this.bluePlayers.forEach((player, idx) => {
       const spec = blueSpecs[idx];
@@ -779,10 +1217,10 @@ export class MatchScene extends Phaser.Scene {
     this.gkPassScheduledAt = null;
     this.ball.setPosition(PITCH_CX, PITCH_CY);
 
-    const jude = this.bluePlayers.find((p) => p.entityId === 'blue-jude') ?? this.bluePlayers[0];
-    this.setSelectedPlayer(jude);
-    this.cameras.main.centerOn(jude.x, jude.y);
-    this.setCameraFollowTarget(jude);
+    const kickoffSelected = this.pickDefaultSelectedPlayer();
+    this.setSelectedPlayer(kickoffSelected);
+    this.cameras.main.centerOn(kickoffSelected.x, kickoffSelected.y);
+    this.setCameraFollowTarget(kickoffSelected);
   }
 
   private pauseForDuel(): void {
@@ -790,8 +1228,12 @@ export class MatchScene extends Phaser.Scene {
     this.aimMode = 'none';
     this.dragCandidatePlayer = null;
     this.draftPath = [];
+    this.routeDragLength = 0;
     this.pathGraphics.clear();
     this.passAimGraphics.clear();
+    this.isFreeCameraDragging = false;
+    this.isFreeCameraActive = false;
+    this.topHud?.setFreeCameraActive(false);
   }
 
   private isPointInRivalGoal(point: Vec2): boolean {
@@ -856,7 +1298,22 @@ export class MatchScene extends Phaser.Scene {
     };
 
     this.input.on('pointerdown', (pointer: Phaser.Input.Pointer) => {
-      if (this.isDuelActive || !pointer.leftButtonDown()) {
+      if (!this.isMatchReady || this.isDuelActive) {
+        return;
+      }
+
+      // 0. Clic derecho + arrastrar: cámara libre en cualquier momento (con o sin balón)
+      if (pointer.rightButtonDown() || pointer.button === 2) {
+        this.isFreeCameraDragging = true;
+        this.isFreeCameraActive = true;
+        this.cameras.main.stopFollow();
+        this.cameraTarget = null;
+        this.cameraPanLastScreen = { x: pointer.x, y: pointer.y };
+        this.topHud?.setFreeCameraActive(true);
+        return;
+      }
+
+      if (!pointer.leftButtonDown()) {
         return;
       }
 
@@ -874,43 +1331,87 @@ export class MatchScene extends Phaser.Scene {
         this.aimMode = 'none';
         this.dragCandidatePlayer = null;
         this.draftPath = [];
+        this.routeDragLength = 0;
         this.passAimGraphics.clear();
         this.startPlayerShotDuel(this.ballCarrier, this.redKeeper);
         return;
       }
 
-      // 2. Clic sobre cualquier jugador azul de campo -> Modo trazar ruta manual
+      // 2. Clic izquierdo sobre cualquier jugador azul de campo -> Seleccionar / trazar ruta
       const clickedBlue = this.findBlueOutfieldPlayerNear(worldPoint, GRAB_PLAYER_RADIUS);
       if (clickedBlue) {
         this.aimMode = 'route';
         this.dragCandidatePlayer = clickedBlue;
         this.setSelectedPlayer(clickedBlue);
         this.draftPath = [{ x: clickedBlue.x, y: clickedBlue.y }];
+        this.routeDragLength = 0;
         return;
       }
 
-      // 3. Clic en el césped con posesión azul -> Modo apuntar pase (línea azul/roja)
+      // 3. Clic izquierdo en el césped con posesión azul (fuera del radio del portador) -> Pase
       if (
         this.ballCarrier &&
         this.ballCarrier.team === 'player' &&
         this.ballCarrier.role !== 'POR' &&
         !this.ballCarrier.isStunned(now)
       ) {
+        const distFromCarrier = distanceBetween(worldPoint, {
+          x: this.ballCarrier.x,
+          y: this.ballCarrier.y,
+        });
+        // Ignorar clics pegados al propio portador para que nunca se atasque con autopases cortos
+        if (distFromCarrier <= CARRIER_PASS_DEADZONE_RADIUS) {
+          this.setSelectedPlayer(this.ballCarrier);
+          return;
+        }
         this.aimMode = 'pass';
         this.passAimWorld = clampPoint(worldPoint, PLAYABLE_BOUNDS);
       }
     });
 
     this.input.on('pointermove', (pointer: Phaser.Input.Pointer) => {
-      if (this.isDuelActive || !pointer.leftButtonDown()) {
+      if (!this.isMatchReady || this.isDuelActive) {
+        return;
+      }
+
+      // Arrastrar cámara libre con clic derecho
+      if (this.isFreeCameraDragging) {
+        if (!pointer.rightButtonDown()) {
+          this.releaseFreeCamera();
+          return;
+        }
+        const cam = this.cameras.main;
+        const dx = pointer.x - this.cameraPanLastScreen.x;
+        const dy = pointer.y - this.cameraPanLastScreen.y;
+        this.cameraPanLastScreen = { x: pointer.x, y: pointer.y };
+
+        const halfViewW = cam.width / (2 * cam.zoom);
+        const halfViewH = cam.height / (2 * cam.zoom);
+        const nextMidX = clamp(
+          cam.midPoint.x - dx / cam.zoom,
+          halfViewW,
+          Math.max(halfViewW, VERTICAL_PITCH.worldWidth - halfViewW),
+        );
+        const nextMidY = clamp(
+          cam.midPoint.y - dy / cam.zoom,
+          halfViewH,
+          Math.max(halfViewH, VERTICAL_PITCH.worldHeight - halfViewH),
+        );
+        cam.centerOn(nextMidX, nextMidY);
+        return;
+      }
+
+      if (!pointer.leftButtonDown()) {
         return;
       }
 
       if (this.aimMode === 'route' && this.dragCandidatePlayer) {
         const clamped = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
         const lastPoint = this.draftPath[this.draftPath.length - 1];
-        if (!lastPoint || distanceBetween(lastPoint, clamped) >= PATH_SAMPLE_DISTANCE) {
+        const segDist = lastPoint ? distanceBetween(lastPoint, clamped) : 0;
+        if (!lastPoint || segDist >= PATH_SAMPLE_DISTANCE) {
           this.draftPath.push(clamped);
+          this.routeDragLength += segDist;
         }
         return;
       }
@@ -921,14 +1422,20 @@ export class MatchScene extends Phaser.Scene {
     });
 
     const handleRelease = (pointer?: Phaser.Input.Pointer): void => {
+      if (this.isFreeCameraDragging && (!pointer || !pointer.rightButtonDown())) {
+        this.releaseFreeCamera();
+      }
+
       if (this.aimMode === 'none') {
         return;
       }
 
       const currentMode = this.aimMode;
       const routePlayer = this.dragCandidatePlayer;
+      let totalRouteLen = this.routeDragLength;
       this.aimMode = 'none';
       this.dragCandidatePlayer = null;
+      this.routeDragLength = 0;
       this.passAimGraphics.clear();
 
       if (this.isDuelActive) {
@@ -942,12 +1449,15 @@ export class MatchScene extends Phaser.Scene {
         if (pointer) {
           const clamped = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
           const lastPoint = this.draftPath[this.draftPath.length - 1];
-          if (!lastPoint || distanceBetween(lastPoint, clamped) >= 6) {
+          const segDist = lastPoint ? distanceBetween(lastPoint, clamped) : 0;
+          if (!lastPoint || segDist >= 6) {
             this.draftPath.push(clamped);
+            totalRouteLen += segDist;
           }
         }
 
-        if (this.draftPath.length > 1) {
+        // Solo fijar ruta si hubo un arrastre real (un clic corto encima del jugador solo selecciona)
+        if (this.draftPath.length > 1 && totalRouteLen >= ROUTE_DRAG_MIN_PX) {
           routePlayer.setManualPath(this.draftPath.slice(1));
         }
         this.draftPath = [];
@@ -971,6 +1481,14 @@ export class MatchScene extends Phaser.Scene {
 
         const clampedTarget = clampPoint(releaseWorld, PLAYABLE_BOUNDS);
         const resolved = this.resolvePassTargetWithMagnet(clampedTarget, this.ballCarrier, now);
+        const distFromCarrier = distanceBetween(resolved.point, {
+          x: this.ballCarrier.x,
+          y: this.ballCarrier.y,
+        });
+        if (!resolved.snappedTeammate && distFromCarrier <= CARRIER_PASS_DEADZONE_RADIUS) {
+          return;
+        }
+
         this.launchGroundPass(
           this.ballCarrier,
           resolved.point,
@@ -1249,6 +1767,10 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private updateCameraFollow(): void {
+    if (this.isFreeCameraActive) {
+      return;
+    }
+
     if (this.ballCarrier !== null) {
       this.setCameraFollowTarget(this.ballCarrier);
       return;

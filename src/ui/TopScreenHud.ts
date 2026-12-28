@@ -1,5 +1,7 @@
 import type { Element, PlayerProfile } from '../core/duelEngine';
+import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import { formatMatchClock } from '../core/matchTypes';
+import type { PvpPresetId } from '../data/romDatabase';
 
 export interface TopScreenHudState {
   homeName: string;
@@ -8,6 +10,7 @@ export interface TopScreenHudState {
   awayScore: number;
   remainingSeconds: number;
   statusText: string;
+  presetId?: PvpPresetId;
 }
 
 const ELEMENT_META: Record<Element, { label: string; cssClass: string }> = {
@@ -17,22 +20,78 @@ const ELEMENT_META: Record<Element, { label: string; cssClass: string }> = {
   MONTANA: { label: 'Montaña', cssClass: 'el--montana' },
 };
 
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export function renderPixelPortraitHtml(
+  profile: PlayerProfile,
+  size: 48 | 64 = 64,
+  extraClass = '',
+): string {
+  const safeName = escapeHtml(profile.name);
+  const initial = escapeHtml(profile.shortName.slice(0, 2).toUpperCase());
+  const sizeClass = size === 48 ? 'pixel-portrait-frame--sm' : 'pixel-portrait-frame--md';
+
+  if (profile.faceUrl) {
+    const safeUrl = escapeHtml(profile.faceUrl);
+    return `
+      <div class="pixel-portrait-frame ${sizeClass} ${extraClass}">
+        <img
+          class="pixel-portrait"
+          src="${safeUrl}"
+          alt="${safeName}"
+          width="${size}"
+          height="${size}"
+          decoding="async"
+          onerror="this.style.display='none';this.nextElementSibling.style.display='flex';"
+        />
+        <span class="pixel-portrait-fallback" style="display:none">${initial}</span>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="pixel-portrait-frame ${sizeClass} ${extraClass}">
+      <span class="pixel-portrait-fallback">${initial}</span>
+    </div>
+  `;
+}
+
 export class TopScreenHud {
   private readonly rootEl: HTMLElement;
+  private readonly homeNameEl: HTMLElement;
+  private readonly awayNameEl: HTMLElement;
   private readonly homeScoreEl: HTMLElement;
   private readonly awayScoreEl: HTMLElement;
   private readonly timerEl: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly homeDuelCardEl: HTMLElement;
   private readonly awayDuelCardEl: HTMLElement;
+  private readonly selectedStripEl: HTMLElement;
+  private readonly presetBadgeEl: HTMLElement;
+  private readonly presetInfoEl: HTMLElement;
+  private readonly presetButtons: HTMLButtonElement[];
+  private readonly evoToastEl: HTMLElement;
+  private readonly freeCamBadgeEl: HTMLElement;
+
+  private presetChangeHandler: ((presetId: PvpPresetId) => void) | null = null;
+  private evoToastTimer: number | null = null;
 
   constructor(container: HTMLElement, initialState: TopScreenHudState) {
     this.rootEl = container;
+    const initialPreset: PvpPresetId = initialState.presetId ?? 'balanced';
+
     container.innerHTML = `
       <div class="hud-top-bar">
         <div class="hud-team hud-team--home">
           <span class="hud-team-badge"></span>
-          <span class="hud-team-name">${initialState.homeName}</span>
+          <span class="hud-team-name" data-role="home-name">${escapeHtml(initialState.homeName)}</span>
           <span class="hud-score" data-role="home-score">${initialState.homeScore}</span>
         </div>
 
@@ -43,10 +102,40 @@ export class TopScreenHud {
 
         <div class="hud-team hud-team--away">
           <span class="hud-score" data-role="away-score">${initialState.awayScore}</span>
-          <span class="hud-team-name">${initialState.awayName}</span>
+          <span class="hud-team-name" data-role="away-name">${escapeHtml(initialState.awayName)}</span>
           <span class="hud-team-badge"></span>
         </div>
       </div>
+
+      <div class="hud-control-row">
+        <div class="hud-selected-player" data-role="selected-player"></div>
+
+        <div class="hud-preset-controls">
+          <span class="hud-freecam-pill" data-role="freecam-badge" hidden>🎥 Cámara libre · ESPACIO</span>
+          <div class="hud-preset-meta">
+            <span class="hud-rom-badge" data-role="rom-badge">CARGANDO</span>
+            <span class="hud-preset-subtitle" data-role="preset-info">Cargando base de datos IE2...</span>
+          </div>
+          <div class="hud-preset-switcher" role="group" aria-label="Selector de preset PvP">
+            <button
+              type="button"
+              class="hud-preset-btn ${initialPreset === 'balanced' ? 'is-active' : ''}"
+              data-preset-id="balanced"
+            >
+              Equilibrado
+            </button>
+            <button
+              type="button"
+              class="hud-preset-btn ${initialPreset === 'top' ? 'is-active' : ''}"
+              data-preset-id="top"
+            >
+              Top / Roto
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-evo-toast" data-role="evo-toast" hidden></div>
 
       <div class="hud-vs-drawer" aria-label="Zona de enfrentamiento VS">
         <div class="hud-vs-stage">
@@ -57,17 +146,126 @@ export class TopScreenHud {
 
         <div class="hud-status-strip">
           <span class="hud-status-dot"></span>
-          <span data-role="status-text">${initialState.statusText}</span>
+          <span data-role="status-text">${escapeHtml(initialState.statusText)}</span>
         </div>
       </div>
     `;
 
+    this.homeNameEl = this.requireElement(container, '[data-role="home-name"]');
+    this.awayNameEl = this.requireElement(container, '[data-role="away-name"]');
     this.homeScoreEl = this.requireElement(container, '[data-role="home-score"]');
     this.awayScoreEl = this.requireElement(container, '[data-role="away-score"]');
     this.timerEl = this.requireElement(container, '[data-role="timer"]');
     this.statusEl = this.requireElement(container, '[data-role="status-text"]');
     this.homeDuelCardEl = this.requireElement(container, '[data-role="duel-home"]');
     this.awayDuelCardEl = this.requireElement(container, '[data-role="duel-away"]');
+    this.selectedStripEl = this.requireElement(container, '[data-role="selected-player"]');
+    this.presetBadgeEl = this.requireElement(container, '[data-role="rom-badge"]');
+    this.presetInfoEl = this.requireElement(container, '[data-role="preset-info"]');
+    this.evoToastEl = this.requireElement(container, '[data-role="evo-toast"]');
+    this.freeCamBadgeEl = this.requireElement(container, '[data-role="freecam-badge"]');
+    this.presetButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-preset-id]'),
+    );
+
+    for (const btn of this.presetButtons) {
+      btn.addEventListener('click', () => {
+        const presetId = btn.dataset.presetId as PvpPresetId | undefined;
+        if (!presetId) {
+          return;
+        }
+        this.presetChangeHandler?.(presetId);
+      });
+    }
+  }
+
+  public onPresetChange(handler: (presetId: PvpPresetId) => void): void {
+    this.presetChangeHandler = handler;
+  }
+
+  public setTeamNames(homeName: string, awayName: string): void {
+    this.homeNameEl.textContent = homeName;
+    this.awayNameEl.textContent = awayName;
+  }
+
+  public setPresetState(presetId: PvpPresetId, infoText: string, usedRomData: boolean): void {
+    this.presetBadgeEl.textContent = usedRomData ? 'ROM IE2' : 'LOCAL';
+    this.presetBadgeEl.classList.toggle('hud-rom-badge--rom', usedRomData);
+    this.presetInfoEl.textContent = infoText;
+
+    for (const btn of this.presetButtons) {
+      btn.classList.toggle('is-active', btn.dataset.presetId === presetId);
+    }
+  }
+
+  public setSelectedPlayer(profile: PlayerProfile | null): void {
+    if (!profile) {
+      this.selectedStripEl.innerHTML = '';
+      return;
+    }
+
+    const { stats } = profile;
+    const elementMeta = ELEMENT_META[profile.element];
+    const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
+    const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
+
+    this.selectedStripEl.innerHTML = `
+      ${renderPixelPortraitHtml(profile, 48, 'hud-selected-portrait')}
+      <div class="hud-selected-body">
+        <div class="hud-selected-head">
+          <span class="hud-selected-name">${escapeHtml(profile.name)}</span>
+          <span class="hud-level-pill">Nv.${stats.level}</span>
+          <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
+          <span class="hud-role-tag">${profile.role}</span>
+        </div>
+        <div class="hud-selected-bars">
+          <span class="hud-mini-bar">
+            <span class="hud-bar-label hud-bar-label--pe">PE</span>
+            <span class="hud-bar-track hud-bar-track--mini">
+              <span class="hud-bar-fill hud-bar-fill--pe" style="width:${pePct}%"></span>
+            </span>
+            <span class="hud-bar-num">${stats.pe}/${stats.maxPe}</span>
+          </span>
+          <span class="hud-mini-bar">
+            <span class="hud-bar-label hud-bar-label--pt">PT</span>
+            <span class="hud-bar-track hud-bar-track--mini">
+              <span class="hud-bar-fill hud-bar-fill--pt" style="width:${ptPct}%"></span>
+            </span>
+            <span class="hud-bar-num">${stats.pt}/${stats.maxPt}</span>
+          </span>
+        </div>
+      </div>
+    `;
+  }
+
+  public showEvolutionNotice(event: HissatsuUseResult): void {
+    if (this.evoToastTimer !== null) {
+      window.clearTimeout(this.evoToastTimer);
+      this.evoToastTimer = null;
+    }
+
+    this.evoToastEl.hidden = false;
+    this.evoToastEl.innerHTML = `
+      <span class="hud-evo-star">★</span>
+      <span class="hud-evo-text">
+        <strong>¡EVOLUCIÓN!</strong>
+        ${escapeHtml(event.playerShortName)}:
+        <span>${escapeHtml(event.baseName)}</span>
+        →
+        <strong>${escapeHtml(event.displayName)}</strong>
+        <span class="hud-evo-bonus">+${event.newBonus} Pot.</span>
+        <span class="hud-evo-uses">(${event.newUses} usos)</span>
+      </span>
+    `;
+
+    this.evoToastTimer = window.setTimeout(() => {
+      this.evoToastEl.hidden = true;
+      this.evoToastTimer = null;
+    }, 6000);
+  }
+
+  public setFreeCameraActive(active: boolean): void {
+    this.freeCamBadgeEl.hidden = !active;
   }
 
   public setScore(home: number, away: number): void {
@@ -105,43 +303,57 @@ export class TopScreenHud {
     homeRoleTag = 'ATACANTE',
     awayRoleTag = 'DEFENSOR',
   ): void {
-    this.homeDuelCardEl.innerHTML = this.renderFighterMarkup(homeFighter, homeRoleTag);
-    this.awayDuelCardEl.innerHTML = this.renderFighterMarkup(awayFighter, awayRoleTag);
+    this.homeDuelCardEl.innerHTML = this.renderFighterMarkup(homeFighter, homeRoleTag, 'home');
+    this.awayDuelCardEl.innerHTML = this.renderFighterMarkup(awayFighter, awayRoleTag, 'away');
   }
 
   public hideDuel(): void {
     this.setDuelExpanded(false);
   }
 
-  private renderFighterMarkup(profile: PlayerProfile, roleTag: string): string {
+  private renderFighterMarkup(
+    profile: PlayerProfile,
+    roleTag: string,
+    side: 'home' | 'away',
+  ): string {
     const { stats } = profile;
     const elementMeta = ELEMENT_META[profile.element];
     const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
     const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
+    const portraitHtml = renderPixelPortraitHtml(
+      profile,
+      64,
+      side === 'home' ? 'pixel-portrait-frame--home' : 'pixel-portrait-frame--away',
+    );
 
     return `
-      <div class="hud-fighter-header">
-        <span class="hud-fighter-name">${profile.name}</span>
-        <span class="hud-fighter-meta">
-          <span class="hud-level-pill">Nv. ${stats.level}</span>
-          <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
-          <span class="hud-role-tag">${roleTag}</span>
-        </span>
-      </div>
-      <div class="hud-bars">
-        <div class="hud-bar-row">
-          <span class="hud-bar-label hud-bar-label--pe">PE</span>
-          <div class="hud-bar-track">
-            <div class="hud-bar-fill hud-bar-fill--pe" style="width: ${pePct}%"></div>
+      <div class="hud-fighter-layout hud-fighter-layout--${side}">
+        ${portraitHtml}
+        <div class="hud-fighter-body">
+          <div class="hud-fighter-header">
+            <span class="hud-fighter-name">${escapeHtml(profile.name)}</span>
+            <span class="hud-fighter-meta">
+              <span class="hud-level-pill">Nv. ${stats.level}</span>
+              <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
+              <span class="hud-role-tag">${escapeHtml(roleTag)}</span>
+            </span>
           </div>
-          <span class="hud-bar-num">${stats.pe}/${stats.maxPe}</span>
-        </div>
-        <div class="hud-bar-row">
-          <span class="hud-bar-label hud-bar-label--pt">PT</span>
-          <div class="hud-bar-track">
-            <div class="hud-bar-fill hud-bar-fill--pt" style="width: ${ptPct}%"></div>
+          <div class="hud-bars">
+            <div class="hud-bar-row">
+              <span class="hud-bar-label hud-bar-label--pe">PE</span>
+              <div class="hud-bar-track">
+                <div class="hud-bar-fill hud-bar-fill--pe" style="width: ${pePct}%"></div>
+              </div>
+              <span class="hud-bar-num">${stats.pe}/${stats.maxPe}</span>
+            </div>
+            <div class="hud-bar-row">
+              <span class="hud-bar-label hud-bar-label--pt">PT</span>
+              <div class="hud-bar-track">
+                <div class="hud-bar-fill hud-bar-fill--pt" style="width: ${ptPct}%"></div>
+              </div>
+              <span class="hud-bar-num">${stats.pt}/${stats.maxPt}</span>
+            </div>
           </div>
-          <span class="hud-bar-num">${stats.pt}/${stats.maxPt}</span>
         </div>
       </div>
     `;

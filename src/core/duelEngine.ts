@@ -23,23 +23,51 @@ export interface PlayerStats {
   valor: number;
 }
 
+export type HissatsuEvolutionFamily = 'GRADO' | 'NIVEL';
+
+export interface HissatsuEvolutionStage {
+  readonly stage: number;
+  readonly label: string;
+  readonly usesRequired: number;
+  readonly powerBonus: number;
+}
+
+export interface HissatsuEvolutionCurve {
+  readonly groupId: number;
+  readonly family: HissatsuEvolutionFamily;
+  readonly maxStage: number;
+  readonly stages: readonly HissatsuEvolutionStage[];
+}
+
 export interface Hissatsu {
   readonly id: string;
+  readonly romId?: number;
   readonly name: string;
+  readonly baseName?: string;
   readonly type: HissatsuType;
   readonly element: Element;
   readonly basePower: number;
+  readonly evolutionBonus?: number;
+  readonly evolutionStage?: number;
+  readonly evolutionLabel?: string;
+  readonly evolutionGroupId?: number | null;
+  readonly usesCount?: number;
+  readonly nextStageUses?: number | null;
+  readonly nextStageLabel?: string | null;
   readonly ptCost: number;
 }
 
 export interface PlayerProfile {
   readonly id: string;
+  readonly romId?: number;
+  readonly faceId?: number;
+  readonly faceUrl?: string;
   readonly name: string;
   readonly shortName: string;
   readonly role: PlayerRole;
   readonly element: Element;
   readonly stats: PlayerStats;
-  readonly hissatsu: readonly Hissatsu[];
+  readonly hissatsu: Hissatsu[];
 }
 
 export interface DuelChoice {
@@ -131,6 +159,23 @@ export function getPeFactor(pe: number, maxPe: number): number {
   return 0.5 + 0.5 * ratio;
 }
 
+export function getHissatsuEvolutionBonus(hissatsu?: Hissatsu): number {
+  return hissatsu?.evolutionBonus ?? 0;
+}
+
+export function getEffectiveHissatsuPower(hissatsu: Hissatsu): number {
+  return hissatsu.basePower + getHissatsuEvolutionBonus(hissatsu);
+}
+
+export function getHissatsuDisplayName(hissatsu: Hissatsu): string {
+  const base = hissatsu.baseName ?? hissatsu.name;
+  const label = hissatsu.evolutionLabel?.trim();
+  if (label && !hissatsu.name.endsWith(` ${label}`)) {
+    return `${base} ${label}`;
+  }
+  return hissatsu.name;
+}
+
 export function getAffordableHissatsu(profile: PlayerProfile, type: HissatsuType): Hissatsu[] {
   return profile.hissatsu.filter(
     (tech) => tech.type === type && profile.stats.pt >= tech.ptCost,
@@ -149,7 +194,7 @@ export function calculateDribblePower(
       0.1 * stats.control +
       0.1 * stats.aguante +
       0.1 * stats.valor +
-      hissatsu.basePower +
+      getEffectiveHissatsuPower(hissatsu) +
       rng() * 20
     : 0.8 * stats.fisico + 0.1 * stats.control + 0.1 * stats.valor + rng() * 40;
 
@@ -175,7 +220,7 @@ export function calculateBlockPower(
       0.1 * stats.control +
       0.1 * stats.aguante +
       0.1 * stats.valor +
-      hissatsu.basePower +
+      getEffectiveHissatsuPower(hissatsu) +
       rng() * 20
     : 0.8 * stats.defensa + 0.1 * stats.control + 0.1 * stats.valor + rng() * 30;
 
@@ -202,13 +247,13 @@ export function calculateShotPower(
       0.1 * stats.control +
       0.1 * stats.aguante +
       0.1 * stats.valor +
-      hissatsu.basePower +
+      getEffectiveHissatsuPower(hissatsu) +
       rng() * 20
     : 0.8 * stats.tiro + 0.1 * stats.control + 0.1 * stats.valor + rng() * 35;
 
   const activeElement = hissatsu ? hissatsu.element : shooter.element;
-  // Penalización suave si el tiro se lanza desde muy lejos de la portería
-  const distanceFactor = clamp(1 - Math.max(0, distanceToGoal - 480) / 3600, 0.65, 1);
+  // Penalización suave si el tiro se lanza desde muy lejos de la portería (campo compacto 1500x2100)
+  const distanceFactor = clamp(1 - Math.max(0, distanceToGoal - 320) / 2400, 0.65, 1);
 
   const finalPower =
     base *
@@ -232,7 +277,7 @@ export function calculateCatchPower(
       0.1 * stats.aguante +
       0.1 * stats.fisico +
       0.1 * stats.valor +
-      hissatsu.basePower +
+      getEffectiveHissatsuPower(hissatsu) +
       rng() * 20
     : 0.8 * stats.defensa + 0.1 * stats.aguante + 0.1 * stats.valor + rng() * 30;
 
@@ -305,6 +350,22 @@ function formatElemSuffix(mult: number): string {
   return '';
 }
 
+function formatPowerTag(hissatsu: Hissatsu): string {
+  const bonus = getHissatsuEvolutionBonus(hissatsu);
+  const total = getEffectiveHissatsuPower(hissatsu);
+  if (bonus > 0) {
+    const evoSuffix = hissatsu.evolutionLabel ? ` ${hissatsu.evolutionLabel}` : '';
+    return `Pot ${total} (${hissatsu.basePower}+${bonus}${evoSuffix})`;
+  }
+  return `Pot ${hissatsu.basePower}`;
+}
+
+function formatCompactPowerTag(hissatsu: Hissatsu): string {
+  const bonus = getHissatsuEvolutionBonus(hissatsu);
+  const total = getEffectiveHissatsuPower(hissatsu);
+  return bonus > 0 ? `Pot ${total} (+${bonus})` : `Pot ${hissatsu.basePower}`;
+}
+
 function buildDribbleBreakdown(
   attacker: PlayerProfile,
   defenderElement: Element,
@@ -318,8 +379,8 @@ function buildDribbleBreakdown(
 
   if (hissatsu) {
     return {
-      keyStatTag: `Fís ${stats.fisico} + Pot ${hissatsu.basePower}${elemSuffix}`,
-      detailText: `Fís ${stats.fisico} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · Pot ${hissatsu.basePower} · Nv.${stats.level} · PE ${pePercent}%`,
+      keyStatTag: `Fís ${stats.fisico} + ${formatCompactPowerTag(hissatsu)}${elemSuffix}`,
+      detailText: `Fís ${stats.fisico} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · ${formatPowerTag(hissatsu)} · Nv.${stats.level} · PE ${pePercent}%`,
       elementMult,
       pePercent,
     };
@@ -346,8 +407,8 @@ function buildBlockBreakdown(
 
   if (hissatsu) {
     return {
-      keyStatTag: `Def ${stats.defensa} + Pot ${hissatsu.basePower}${elemSuffix}`,
-      detailText: `Def ${stats.defensa} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · Pot ${hissatsu.basePower} · Nv.${stats.level} · PE ${pePercent}%`,
+      keyStatTag: `Def ${stats.defensa} + ${formatCompactPowerTag(hissatsu)}${elemSuffix}`,
+      detailText: `Def ${stats.defensa} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · ${formatPowerTag(hissatsu)} · Nv.${stats.level} · PE ${pePercent}%`,
       elementMult,
       pePercent,
     };
@@ -424,7 +485,7 @@ export function resolveDuel(
       defenderPeCost,
       attackerPtCost,
       defenderPtCost,
-      summaryText: `¡${attackerChoice.hissatsu!.name}! ${attacker.shortName} supera a ${defender.shortName} sin respuesta.`,
+      summaryText: `¡${getHissatsuDisplayName(attackerChoice.hissatsu!)}! ${attacker.shortName} supera a ${defender.shortName} sin respuesta.`,
     };
   }
 
@@ -442,7 +503,7 @@ export function resolveDuel(
       defenderPeCost,
       attackerPtCost,
       defenderPtCost,
-      summaryText: `¡${defenderChoice.hissatsu!.name}! ${defender.shortName} roba el balón sin respuesta.`,
+      summaryText: `¡${getHissatsuDisplayName(defenderChoice.hissatsu!)}! ${defender.shortName} roba el balón sin respuesta.`,
     };
   }
 
@@ -516,23 +577,27 @@ export function resolveShotDuel(
     keeper.stats.maxPe > 0 ? Math.round((keeper.stats.pe / keeper.stats.maxPe) * 100) : 100;
 
   const distFactorPct = Math.round(
-    clamp(1 - Math.max(0, distanceToGoal - 480) / 3600, 0.65, 1) * 100,
+    clamp(1 - Math.max(0, distanceToGoal - 320) / 2400, 0.65, 1) * 100,
   );
 
   const shooterBreakdown: DuelBreakdownSide = {
     keyStatTag: shooterTech
-      ? `Tir ${shooter.stats.tiro} + Pot ${shooterTech.basePower}${formatElemSuffix(shooterElemMult)}`
+      ? `Tir ${shooter.stats.tiro} + ${formatCompactPowerTag(shooterTech)}${formatElemSuffix(shooterElemMult)}`
       : `Tir ${shooter.stats.tiro}${formatElemSuffix(shooterElemMult)}`,
-    detailText: `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · Dist ${distFactorPct}% · Nv.${shooter.stats.level} · PE ${shooterPePct}%`,
+    detailText: shooterTech
+      ? `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · ${formatPowerTag(shooterTech)} · Dist ${distFactorPct}% · Nv.${shooter.stats.level} · PE ${shooterPePct}%`
+      : `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · Dist ${distFactorPct}% · Nv.${shooter.stats.level} · PE ${shooterPePct}%`,
     elementMult: shooterElemMult,
     pePercent: shooterPePct,
   };
 
   const keeperBreakdown: DuelBreakdownSide = {
     keyStatTag: keeperTech
-      ? `Def ${keeper.stats.defensa} + Pot ${keeperTech.basePower}${formatElemSuffix(keeperElemMult)}`
+      ? `Def ${keeper.stats.defensa} + ${formatCompactPowerTag(keeperTech)}${formatElemSuffix(keeperElemMult)}`
       : `Def ${keeper.stats.defensa}${formatElemSuffix(keeperElemMult)}`,
-    detailText: `Def ${keeper.stats.defensa} · Agu ${keeper.stats.aguante} · Val ${keeper.stats.valor} · Nv.${keeper.stats.level} · PE ${keeperPePct}%`,
+    detailText: keeperTech
+      ? `Def ${keeper.stats.defensa} · Agu ${keeper.stats.aguante} · Val ${keeper.stats.valor} · ${formatPowerTag(keeperTech)} · Nv.${keeper.stats.level} · PE ${keeperPePct}%`
+      : `Def ${keeper.stats.defensa} · Agu ${keeper.stats.aguante} · Val ${keeper.stats.valor} · Nv.${keeper.stats.level} · PE ${keeperPePct}%`,
     elementMult: keeperElemMult,
     pePercent: keeperPePct,
   };

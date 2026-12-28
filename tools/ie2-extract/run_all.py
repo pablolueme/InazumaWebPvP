@@ -4,6 +4,9 @@ Uso:
   python tools/ie2-extract/run_all.py
   python tools/ie2-extract/run_all.py --only db
   python tools/ie2-extract/run_all.py --only faces
+  python tools/ie2-extract/run_all.py --only sprites
+  python tools/ie2-extract/run_all.py --only sprites --sprite-players 1,10,29
+  python tools/ie2-extract/run_all.py --only sprites --sprite-school 1
   python tools/ie2-extract/run_all.py --rom-dir "C:/ruta/a/data_iz"
   IE2_ROM_DIR="C:/ruta/a/data_iz" npm run extract:rom
 """
@@ -22,6 +25,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 from extract_db import run_extract_db  # noqa: E402
 from extract_faces import run_extract_faces  # noqa: E402
+from extract_sprites import run_extract_sprites  # noqa: E402
 
 DEFAULT_ROM_DIR = r"C:\Users\pablo\Downloads\allina\root\data_iz"
 
@@ -42,14 +46,30 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--only",
-        choices=["all", "db", "faces"],
+        choices=["all", "db", "faces", "sprites"],
         default="all",
-        help="Etapa a ejecutar: 'db' (JSON), 'faces' (retratos PNG) o 'all' (ambas).",
+        help="Etapa a ejecutar: 'db' (JSON), 'faces' (retratos PNG), 'sprites' (chibis PNG+JSON) o 'all'.",
     )
     parser.add_argument(
         "--face-ids",
         default=None,
         help="Lista opcional de faceIds separados por coma para extracción parcial (ej. 1,2,3,10,21,30).",
+    )
+    parser.add_argument(
+        "--sprite-players",
+        default=None,
+        help="romIds separados por coma para extraer sprites adicionales bajo demanda (o 'all').",
+    )
+    parser.add_argument(
+        "--sprite-school",
+        type=int,
+        default=None,
+        help="Extrae sprites de todos los jugadores de un schoolId concreto.",
+    )
+    parser.add_argument(
+        "--sprite-kits",
+        default="home,away",
+        help="Kits a generar para --sprite-players / --sprite-school (por defecto: home,away).",
     )
     parser.add_argument(
         "--no-verify",
@@ -90,6 +110,29 @@ def main() -> int:
             out_dir / "assets" / "ie2" / "faces",
             players_json_path=players_json,
             face_ids=custom_ids,
+        )
+
+    if args.only in ("all", "sprites"):
+        print("\n[Fase 3] Pre-componiendo sprites chibi 2D (spr/char/) para Phaser 3...")
+        sprite_extract_all = False
+        sprite_ids = None
+        if args.sprite_players:
+            if args.sprite_players.strip().lower() == "all":
+                sprite_extract_all = True
+            else:
+                sprite_ids = [int(x.strip()) for x in args.sprite_players.split(",") if x.strip()]
+        sprite_kits = tuple(k.strip() for k in args.sprite_kits.split(",") if k.strip()) or (
+            "home",
+            "away",
+        )
+        run_extract_sprites(
+            rom_dir,
+            out_dir / "assets" / "ie2" / "sprites",
+            players_json_path=players_json,
+            player_ids=sprite_ids,
+            school_id=args.sprite_school,
+            extract_all=sprite_extract_all,
+            kits=sprite_kits,
         )
 
     print("\nExtracción finalizada correctamente.")

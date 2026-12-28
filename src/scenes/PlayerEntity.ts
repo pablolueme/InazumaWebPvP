@@ -1,13 +1,15 @@
 import Phaser from 'phaser';
 import type { PlayerProfile, PlayerRole } from '../core/duelEngine';
-import { clampPoint, distanceBetween } from '../core/matchTypes';
+import { clamp, clampPoint, distanceBetween } from '../core/matchTypes';
 import type { RectBounds, TeamId, Vec2 } from '../core/matchTypes';
+import type { SpriteDirection } from '../data/romDatabase';
 
 export interface PlayerEntityConfig {
   readonly profile: PlayerProfile;
   readonly team: TeamId;
   readonly homeX: number;
   readonly homeY: number;
+  readonly spriteKey?: string;
   readonly speed?: number;
   readonly facingX?: number;
   readonly facingY?: number;
@@ -66,6 +68,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   public readonly homeX: number;
   public readonly homeY: number;
   public readonly moveSpeed: number;
+  public readonly spriteKey: string | null;
 
   public facingX: number;
   public facingY: number;
@@ -76,8 +79,9 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   private readonly selectionRing: Phaser.GameObjects.Graphics;
   private readonly immuneRing: Phaser.GameObjects.Graphics;
   private readonly spriteGroup: Phaser.GameObjects.Container;
-  private readonly leftFoot: Phaser.GameObjects.Arc;
-  private readonly rightFoot: Phaser.GameObjects.Arc;
+  private readonly chibiSprite: Phaser.GameObjects.Sprite | null;
+  private readonly leftFoot: Phaser.GameObjects.Arc | null;
+  private readonly rightFoot: Phaser.GameObjects.Arc | null;
   private readonly selectionArrow: Phaser.GameObjects.Graphics;
   private readonly stunIndicator: Phaser.GameObjects.Container;
 
@@ -85,6 +89,8 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   private isSelected = false;
   private animTime = 0;
   private walkPhase = 0;
+  private lastDirection: SpriteDirection;
+  private currentAnimKey: string | null = null;
 
   constructor(scene: Phaser.Scene, x: number, y: number, config: PlayerEntityConfig) {
     super(scene, x, y);
@@ -101,82 +107,53 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     this.moveSpeed = config.speed ?? Math.round(92 + config.profile.stats.rapidez * 0.27);
     this.facingX = config.facingX ?? 0;
     this.facingY = config.facingY ?? (config.team === 'player' ? -1 : 1);
+    this.lastDirection = this.computeDirection();
 
-    const palette =
-      config.profile.role === 'POR' ? GK_PALETTE[config.team] : TEAM_PALETTE[config.team];
+    const hasRealSprite =
+      typeof config.spriteKey === 'string' && scene.textures.exists(config.spriteKey);
+    this.spriteKey = hasRealSprite ? config.spriteKey! : null;
 
     // Sombra ovalada bajo los pies
-    const shadow = scene.add.ellipse(0, 12, 26, 11, 0x000000, 0.34);
+    const shadow = scene.add.ellipse(0, 11, 26, 10, 0x000000, 0.36);
 
     // Aro amarillo sutil de selección en el césped
     this.selectionRing = scene.add.graphics();
-    this.selectionRing.lineStyle(2.5, 0xfacc15, 0.85);
-    this.selectionRing.strokeEllipse(0, 12, 34, 16);
+    this.selectionRing.lineStyle(2.5, 0xfacc15, 0.9);
+    this.selectionRing.strokeEllipse(0, 11, 34, 15);
     this.selectionRing.setVisible(false);
 
     // Aro brillante de inmunidad (1.5s tras ganar un duelo)
     this.immuneRing = scene.add.graphics();
     this.immuneRing.lineStyle(3, 0x38bdf8, 0.95);
-    this.immuneRing.strokeEllipse(0, 12, 42, 20);
+    this.immuneRing.strokeEllipse(0, 11, 42, 19);
     this.immuneRing.setVisible(false);
 
-    // Contenedor del muñequito chibi (para pequeño rebote al correr)
+    // Contenedor visual del chibi (sprite real de la ROM o fallback procedural)
     this.spriteGroup = scene.add.container(0, 0);
 
-    // Pies / botas
-    this.leftFoot = scene.add.circle(-5, 11, 3.5, 0x0f172a);
-    this.rightFoot = scene.add.circle(5, 11, 3.5, 0x0f172a);
-
-    // Cuerpo y cabeza chibi en perspectiva cenital
-    const body = scene.add.graphics();
-
-    // Pantalón corto
-    body.fillStyle(palette.shorts, 1);
-    body.fillRoundedRect(-8, 4, 16, 7, 3);
-    body.lineStyle(1.5, 0x0f172a, 0.9);
-    body.strokeRoundedRect(-8, 4, 16, 7, 3);
-
-    // Brazos cortos
-    body.fillStyle(palette.jersey, 1);
-    body.fillCircle(-11, 1, 3.5);
-    body.fillCircle(11, 1, 3.5);
-    body.lineStyle(1.5, 0x0f172a, 0.9);
-    body.strokeCircle(-11, 1, 3.5);
-    body.strokeCircle(11, 1, 3.5);
-
-    // Camiseta
-    body.fillStyle(palette.jersey, 1);
-    body.fillRoundedRect(-10, -6, 20, 13, 5);
-    body.lineStyle(1.5, 0x0f172a, 0.95);
-    body.strokeRoundedRect(-10, -6, 20, 13, 5);
-
-    // Franja/cuello de la camiseta
-    body.fillStyle(palette.accent, 1);
-    body.fillRect(-3, -5, 6, 10);
-
-    // Cabeza circular chibi
-    body.fillStyle(0xfcd5b5, 1);
-    body.fillCircle(0, -13, 9);
-    body.lineStyle(1.6, 0x0f172a, 0.95);
-    body.strokeCircle(0, -13, 9);
-
-    // Pelo superior estilo chibi cenital
-    body.fillStyle(palette.hair, 1);
-    body.beginPath();
-    body.arc(0, -14, 9, Math.PI, Math.PI * 2, false);
-    body.closePath();
-    body.fillPath();
-
-    // Ojos pequeños
-    body.fillStyle(0x0f172a, 1);
-    body.fillCircle(-3, -11, 1.3);
-    body.fillCircle(3, -11, 1.3);
-
-    this.spriteGroup.add([this.leftFoot, this.rightFoot, body]);
+    if (this.spriteKey) {
+      const sprite = scene.add.sprite(0, 12, this.spriteKey, 0);
+      sprite.setOrigin(0.5, 0.94);
+      sprite.setScale(1.22);
+      sprite.texture.setFilter(Phaser.Textures.FilterMode.NEAREST);
+      this.chibiSprite = sprite;
+      this.leftFoot = null;
+      this.rightFoot = null;
+      this.spriteGroup.add(sprite);
+      this.playDirectionalAnim(false, 1);
+    } else {
+      const palette =
+        config.profile.role === 'POR' ? GK_PALETTE[config.team] : TEAM_PALETTE[config.team];
+      const fallback = this.buildProceduralChibi(scene, palette);
+      this.chibiSprite = null;
+      this.leftFoot = fallback.leftFoot;
+      this.rightFoot = fallback.rightFoot;
+      this.spriteGroup.add([fallback.leftFoot, fallback.rightFoot, fallback.body]);
+    }
 
     // Etiqueta compacta con nombre corto bajo los pies para distinguir el 5v5
     const nameLabel = scene.add
-      .text(0, 23, this.shortName, {
+      .text(0, 22, this.shortName, {
         fontFamily: 'Segoe UI, sans-serif',
         fontSize: '11px',
         fontStyle: 'bold',
@@ -186,21 +163,22 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       })
       .setOrigin(0.5, 0.5);
 
-    // Flechita amarilla flotante encima del jugador seleccionado
+    // Flechita amarilla flotante encima de la cabeza del jugador seleccionado
+    const headTopY = this.chibiSprite ? -29 : -24;
     this.selectionArrow = scene.add.graphics();
     this.selectionArrow.fillStyle(0xfacc15, 1);
     this.selectionArrow.lineStyle(2, 0x713f12, 1);
     this.selectionArrow.beginPath();
-    this.selectionArrow.moveTo(0, -24);
-    this.selectionArrow.lineTo(-7, -34);
-    this.selectionArrow.lineTo(7, -34);
+    this.selectionArrow.moveTo(0, headTopY);
+    this.selectionArrow.lineTo(-6, headTopY - 9);
+    this.selectionArrow.lineTo(6, headTopY - 9);
     this.selectionArrow.closePath();
     this.selectionArrow.fillPath();
     this.selectionArrow.strokePath();
     this.selectionArrow.setVisible(false);
 
     // Indicador de aturdimiento (estrellas orbitando sobre la cabeza)
-    this.stunIndicator = scene.add.container(0, -24);
+    this.stunIndicator = scene.add.container(0, headTopY - 2);
     const starA = scene.add.circle(-10, 0, 2.8, 0xfacc15).setStrokeStyle(1, 0x713f12);
     const starB = scene.add.circle(10, 0, 2.8, 0xfde047).setStrokeStyle(1, 0x713f12);
     const starC = scene.add.circle(0, -4, 2.4, 0xffffff).setStrokeStyle(1, 0x713f12);
@@ -216,9 +194,8 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       this.selectionArrow,
       this.stunIndicator,
     ]);
-    this.setSize(32, 42);
-    // Escala contenida para potenciar la amplitud del estadio con zoom 1.3
-    this.setScale(0.76);
+    this.setSize(36, 46);
+    this.setScale(this.chibiSprite ? 0.94 : 0.76);
 
     scene.add.existing(this);
   }
@@ -269,6 +246,18 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     return [{ x: this.x, y: this.y }, ...this.manualPath];
   }
 
+  public getCurrentDirection(): SpriteDirection {
+    return this.lastDirection;
+  }
+
+  public getActiveAnimationKey(): string | null {
+    return this.currentAnimKey;
+  }
+
+  public hasRomSprite(): boolean {
+    return this.chibiSprite !== null;
+  }
+
   public updateEntity(
     deltaSeconds: number,
     bounds: RectBounds,
@@ -304,9 +293,13 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
 
     // Si está aturdido no puede moverse
     if (stunned) {
-      this.leftFoot.y = 11;
-      this.rightFoot.y = 11;
-      this.spriteGroup.y = 0;
+      if (this.chibiSprite) {
+        this.playDirectionalAnim(false, 0.5);
+      } else if (this.leftFoot && this.rightFoot) {
+        this.leftFoot.y = 11;
+        this.rightFoot.y = 11;
+        this.spriteGroup.y = 0;
+      }
       return false;
     }
 
@@ -362,19 +355,112 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       this.setPosition(clamped.x, clamped.y);
     }
 
-    // Animación sencilla de carrera proporcional al ritmo
-    if (moved) {
-      this.walkPhase += deltaSeconds * (10 + 7 * speedFactorForAnim);
-      const stride = Math.sin(this.walkPhase) * 2.5;
-      this.leftFoot.y = 11 + stride;
-      this.rightFoot.y = 11 - stride;
-      this.spriteGroup.y = -Math.abs(Math.sin(this.walkPhase)) * 2;
-    } else {
-      this.leftFoot.y = 11;
-      this.rightFoot.y = 11;
-      this.spriteGroup.y = 0;
+    // Actualizar animación direccional del sprite real de IE2 (o fallback procedural)
+    if (this.chibiSprite) {
+      this.playDirectionalAnim(moved, speedFactorForAnim);
+    } else if (this.leftFoot && this.rightFoot) {
+      if (moved) {
+        this.walkPhase += deltaSeconds * (10 + 7 * speedFactorForAnim);
+        const stride = Math.sin(this.walkPhase) * 2.5;
+        this.leftFoot.y = 11 + stride;
+        this.rightFoot.y = 11 - stride;
+        this.spriteGroup.y = -Math.abs(Math.sin(this.walkPhase)) * 2;
+      } else {
+        this.leftFoot.y = 11;
+        this.rightFoot.y = 11;
+        this.spriteGroup.y = 0;
+      }
     }
 
     return moved;
+  }
+
+  private computeDirection(): SpriteDirection {
+    const absX = Math.abs(this.facingX);
+    const absY = Math.abs(this.facingY);
+    if (absX < 0.01 && absY < 0.01) {
+      return this.lastDirection ?? (this.team === 'player' ? 'up' : 'down');
+    }
+    if (absX > absY) {
+      return this.facingX < 0 ? 'left' : 'right';
+    }
+    return this.facingY < 0 ? 'up' : 'down';
+  }
+
+  private playDirectionalAnim(isMoving: boolean, speedFactor: number): void {
+    if (!this.chibiSprite || !this.spriteKey) {
+      return;
+    }
+
+    const dir = this.computeDirection();
+    this.lastDirection = dir;
+
+    const animKey = `${this.spriteKey}:${isMoving ? 'walk' : 'idle'}_${dir}`;
+    if (this.scene.anims.exists(animKey)) {
+      if (this.currentAnimKey !== animKey) {
+        this.chibiSprite.play(animKey, true);
+        this.currentAnimKey = animKey;
+      }
+      this.chibiSprite.anims.timeScale = isMoving
+        ? clamp(0.55 + speedFactor * 0.45, 0.55, 1.05)
+        : 1.0;
+    }
+  }
+
+  private buildProceduralChibi(
+    scene: Phaser.Scene,
+    palette: KitPalette,
+  ): {
+    leftFoot: Phaser.GameObjects.Arc;
+    rightFoot: Phaser.GameObjects.Arc;
+    body: Phaser.GameObjects.Graphics;
+  } {
+    const leftFoot = scene.add.circle(-5, 11, 3.5, 0x0f172a);
+    const rightFoot = scene.add.circle(5, 11, 3.5, 0x0f172a);
+    const body = scene.add.graphics();
+
+    // Pantalón corto
+    body.fillStyle(palette.shorts, 1);
+    body.fillRoundedRect(-8, 4, 16, 7, 3);
+    body.lineStyle(1.5, 0x0f172a, 0.9);
+    body.strokeRoundedRect(-8, 4, 16, 7, 3);
+
+    // Brazos cortos
+    body.fillStyle(palette.jersey, 1);
+    body.fillCircle(-11, 1, 3.5);
+    body.fillCircle(11, 1, 3.5);
+    body.lineStyle(1.5, 0x0f172a, 0.9);
+    body.strokeCircle(-11, 1, 3.5);
+    body.strokeCircle(11, 1, 3.5);
+
+    // Camiseta
+    body.fillStyle(palette.jersey, 1);
+    body.fillRoundedRect(-10, -6, 20, 13, 5);
+    body.lineStyle(1.5, 0x0f172a, 0.95);
+    body.strokeRoundedRect(-10, -6, 20, 13, 5);
+
+    // Franja/cuello de la camiseta
+    body.fillStyle(palette.accent, 1);
+    body.fillRect(-3, -5, 6, 10);
+
+    // Cabeza circular chibi
+    body.fillStyle(0xfcd5b5, 1);
+    body.fillCircle(0, -13, 9);
+    body.lineStyle(1.6, 0x0f172a, 0.95);
+    body.strokeCircle(0, -13, 9);
+
+    // Pelo superior estilo chibi cenital
+    body.fillStyle(palette.hair, 1);
+    body.beginPath();
+    body.arc(0, -14, 9, Math.PI, Math.PI * 2, false);
+    body.closePath();
+    body.fillPath();
+
+    // Ojos pequeños
+    body.fillStyle(0x0f172a, 1);
+    body.fillCircle(-3, -11, 1.3);
+    body.fillCircle(3, -11, 1.3);
+
+    return { leftFoot, rightFoot, body };
   }
 }

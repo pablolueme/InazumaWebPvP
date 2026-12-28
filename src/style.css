@@ -154,6 +154,269 @@ body {
   line-height: 1;
 }
 
+/* Barra secundaria: jugador seleccionado (retrato pixel-art) + selector rápido de presets PvP */
+.hud-control-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: rgba(7, 13, 26, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+
+.ds-top-screen.is-duel-active .hud-control-row {
+  display: none;
+}
+
+.hud-selected-player {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.hud-selected-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.hud-selected-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.hud-selected-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+}
+
+.hud-selected-bars {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.hud-mini-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.hud-bar-track--mini {
+  width: 64px;
+  height: 7px;
+}
+
+.hud-preset-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+
+.hud-freecam-pill {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.2);
+  border: 1px solid #38bdf8;
+  color: #e0f2fe;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.hud-freecam-pill[hidden] {
+  display: none;
+}
+
+.hud-preset-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.hud-rom-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #334155;
+  color: #e2e8f0;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.hud-rom-badge--rom {
+  background: linear-gradient(90deg, #0284c7, #2563eb);
+  color: #ffffff;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.35);
+}
+
+.hud-preset-subtitle {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.hud-preset-switcher {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 7px;
+  background: #0f172a;
+  border: 1px solid #334155;
+  gap: 3px;
+}
+
+.hud-preset-btn {
+  padding: 6px 10px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: #cbd5e1;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.hud-preset-btn:hover:not(.is-active) {
+  background: rgba(51, 65, 85, 0.65);
+  color: #f8fafc;
+}
+
+.hud-preset-btn.is-active {
+  background: linear-gradient(180deg, #facc15 0%, #eab308 100%);
+  border-color: #fef08a;
+  color: #0f172a;
+  box-shadow: 0 0 10px rgba(250, 204, 21, 0.35);
+}
+
+/* Notificación dorada de evolución de supertécnica */
+.hud-evo-toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 7px;
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.22) 0%, rgba(234, 88, 12, 0.26) 100%);
+  border: 1px solid #facc15;
+  color: #fef9c3;
+  font-size: 12px;
+  font-weight: 700;
+  box-shadow: 0 0 16px rgba(250, 204, 21, 0.25);
+}
+
+.hud-evo-toast[hidden] {
+  display: none;
+}
+
+.hud-evo-star {
+  color: #facc15;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.hud-evo-bonus {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(250, 204, 21, 0.22);
+  color: #fde047;
+  font-weight: 900;
+}
+
+.hud-evo-uses {
+  color: #cbd5e1;
+  font-weight: 600;
+}
+
+/* Retratos 64x64 pixel-art fieles a Nintendo DS */
+.pixel-portrait-frame {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #1e293b 0%, #090d16 100%);
+  border: 2px solid #475569;
+  overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+.pixel-portrait-frame--md {
+  width: 68px;
+  height: 68px;
+}
+
+.pixel-portrait-frame--sm {
+  width: 52px;
+  height: 52px;
+}
+
+.pixel-portrait-frame--home {
+  border-color: #3b82f6;
+  box-shadow: 0 0 10px rgba(59, 130, 246, 0.35);
+}
+
+.pixel-portrait-frame--away {
+  border-color: #ef4444;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.35);
+}
+
+.pixel-portrait {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
+
+.pixel-portrait-fallback {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.04em;
+  color: #f8fafc;
+}
+
+/* Disposición del retrato + datos en las tarjetas del panel VS */
+.hud-fighter-layout {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.hud-fighter-layout--away {
+  flex-direction: row-reverse;
+}
+
+.hud-fighter-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 /* Panel desplegable de duelos VS: oculto por defecto para maximizar el campo */
 .hud-vs-drawer {
   display: none;
@@ -288,6 +551,7 @@ body {
 }
 
 .hud-bar-track {
+  display: block;
   height: 8px;
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.2);
@@ -295,6 +559,7 @@ body {
 }
 
 .hud-bar-fill {
+  display: block;
   height: 100%;
   border-radius: 999px;
   transition: width 0.25s ease;
@@ -378,6 +643,8 @@ body {
 
 .ds-bottom-screen canvas {
   display: block;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
 }
 
 /* Overlay HTML de duelos sobre la pantalla del campo */
@@ -462,15 +729,370 @@ body {
   gap: 8px;
 }
 
+.duel-tech-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+
 .duel-tech-name {
   font-size: 14px;
   font-weight: 800;
+}
+
+.duel-tech-uses {
+  font-size: 11px;
+  font-weight: 700;
+  color: #93c5fd;
+}
+
+.duel-tech-uses--max {
+  color: #facc15;
 }
 
 .duel-tech-power {
   font-size: 12px;
   font-weight: 700;
   color: #cbd5e1;
+}
+
+.duel-tech-evo-bonus {
+  color: #facc15;
+  font-weight: 900;
+}
+
+/* Cabecera con retrato pixel-art del jugador activo en el overlay de duelo */
+.duel-actor-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: rgba(9, 15, 29, 0.94);
+  border: 1px solid rgba(96, 165, 250, 0.5);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.5);
+}
+
+.duel-actor-bar--versus {
+  justify-content: space-between;
+}
+
+.duel-actor-side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.duel-actor-side--away {
+  justify-content: flex-end;
+}
+
+.duel-actor-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.duel-actor-info--right {
+  text-align: right;
+}
+
+.duel-actor-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.duel-actor-name {
+  font-size: 14px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.duel-actor-prompt {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #facc15;
+}
+
+.duel-actor-sub {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.duel-mini-vs {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #facc15 0%, #f97316 100%);
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 900;
+  font-style: italic;
+}
+
+.duel-counter-portraits {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+/* Feedback de usos y evolución dentro de la tarjeta de resultado */
+.duel-usage-stack {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.duel-evo-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(250, 204, 21, 0.24) 0%, rgba(249, 115, 22, 0.28) 100%);
+  border: 1px solid #facc15;
+  color: #fef9c3;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 0 18px rgba(250, 204, 21, 0.28);
+}
+
+.duel-evo-star {
+  color: #facc15;
+  font-size: 16px;
+}
+
+.duel-usage-note {
+  font-size: 12px;
+  font-weight: 700;
+  color: #93c5fd;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: rgba(30, 58, 138, 0.35);
+  border: 1px solid rgba(96, 165, 250, 0.35);
+}
+
+/* Alerta de tiro entrante para el portero */
+.duel-actor-bar--alert {
+  border-color: rgba(248, 113, 113, 0.72);
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0.96) 0%, rgba(45, 12, 24, 0.96) 100%);
+}
+
+.duel-incoming-shot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  text-align: center;
+}
+
+.duel-incoming-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #ef4444, #f97316);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+}
+
+.duel-incoming-name {
+  font-size: 13px;
+  font-weight: 800;
+  color: #fef08a;
+}
+
+/* Overlay de celebración de gol estilo DS */
+@keyframes goalPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.84) translateY(10px);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes scorePulse {
+  0% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.22);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+
+.duel-goal-card {
+  width: min(600px, 100%);
+  margin: auto 0;
+  padding: 22px 24px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(11, 20, 40, 0.96) 0%, rgba(6, 11, 24, 0.98) 100%);
+  border: 3px solid #facc15;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  text-align: center;
+  animation: goalPopIn 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.duel-goal-card--home {
+  border-color: #38bdf8;
+  box-shadow:
+    0 0 42px rgba(56, 189, 248, 0.45),
+    0 0 18px rgba(250, 204, 21, 0.35),
+    0 22px 48px rgba(0, 0, 0, 0.72);
+}
+
+.duel-goal-card--away {
+  border-color: #f87171;
+  box-shadow:
+    0 0 42px rgba(248, 113, 113, 0.45),
+    0 0 18px rgba(250, 204, 21, 0.3),
+    0 22px 48px rgba(0, 0, 0, 0.72);
+}
+
+.duel-goal-kicker {
+  padding: 3px 12px;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.18);
+  border: 1px solid rgba(250, 204, 21, 0.55);
+  color: #fde047;
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+}
+
+.duel-goal-title {
+  font-size: 46px;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  background: linear-gradient(180deg, #fef08a 0%, #facc15 55%, #f97316 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 12px rgba(250, 204, 21, 0.4));
+}
+
+.duel-goal-scorer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+.duel-goal-scorer-info {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  text-align: left;
+}
+
+.duel-goal-scorer-name {
+  font-size: 19px;
+  font-weight: 900;
+  color: #f8fafc;
+}
+
+.duel-goal-scorer-sub {
+  font-size: 12px;
+  font-weight: 700;
+  color: #94a3b8;
+}
+
+.duel-goal-tech {
+  font-size: 12px;
+  font-weight: 800;
+  color: #fb923c;
+}
+
+.duel-goal-scoreboard {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  background: #060b14;
+  border: 2px solid #2c4166;
+}
+
+.duel-goal-team {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.duel-goal-team--home {
+  justify-content: flex-end;
+}
+
+.duel-goal-team--away {
+  justify-content: flex-start;
+}
+
+.duel-goal-team-name {
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #cbd5e1;
+}
+
+.duel-goal-score-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid #475569;
+  font-size: 28px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #f8fafc;
+}
+
+.duel-goal-team.is-scorer .duel-goal-score-num {
+  background: linear-gradient(180deg, #facc15 0%, #f59e0b 100%);
+  border-color: #fef08a;
+  color: #0f172a;
+  animation: scorePulse 0.55s ease 0.12s 1;
+}
+
+.duel-goal-dash {
+  font-size: 24px;
+  font-weight: 900;
+  color: #64748b;
 }
 
 .duel-tech-cost {
@@ -747,6 +1369,24 @@ body {
 @media (max-width: 640px) {
   .hud-top-bar {
     gap: 8px;
+  }
+
+  .hud-control-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .hud-preset-controls {
+    justify-content: space-between;
+  }
+
+  .hud-preset-meta {
+    align-items: flex-start;
+  }
+
+  .hud-preset-subtitle {
+    display: none;
   }
 
   .hud-team {
