@@ -50,10 +50,15 @@ import type {
 } from '../data/romDatabase';
 import type { Cutscene3DOverlay, CutsceneBranch } from '../ui/Cutscene3DOverlay';
 import type { DuelOverlay } from '../ui/DuelOverlay';
-import { loadCutsceneBackgroundMode, loadCutsceneFrequencyMode } from '../ui/TopScreenHud';
+import {
+  loadCutsceneBackgroundMode,
+  loadCutsceneFrequencyMode,
+  loadCutsceneSpeedMode,
+} from '../ui/TopScreenHud';
 import type {
   CutsceneBackgroundMode,
   CutsceneFrequencyMode,
+  CutsceneSpeedMode,
   TopScreenHud,
 } from '../ui/TopScreenHud';
 import { PlayerEntity } from './PlayerEntity';
@@ -147,7 +152,12 @@ export class MatchScene extends Phaser.Scene {
   private selectedPlayer!: PlayerEntity;
 
   private ball!: Phaser.GameObjects.Container;
+  private ballShadow!: Phaser.GameObjects.Ellipse;
   private ballGraphic!: Phaser.GameObjects.Graphics;
+  private ballHeight = 0;
+  private passArcTotalDist = 0;
+  private passArcStartPos: Vec2 = { x: PITCH_CX, y: PITCH_CY };
+  private passArcPeakHeight = 0;
   private ballCarrier: PlayerEntity | null = null;
   private ballVx = 0;
   private ballVy = 0;
@@ -169,11 +179,29 @@ export class MatchScene extends Phaser.Scene {
   private passAimGraphics!: Phaser.GameObjects.Graphics;
   private shotConeGraphics!: Phaser.GameObjects.Graphics;
   private shotTrailGraphics!: Phaser.GameObjects.Graphics;
+  private goalNetGraphics!: Phaser.GameObjects.Graphics;
+  private goalNetRippleSide: 'top' | 'bottom' | null = null;
+  private goalNetRippleStart = 0;
+  private dustPool: Array<{
+    sprite: Phaser.GameObjects.Arc;
+    vx: number;
+    vy: number;
+    life: number;
+    maxLife: number;
+    active: boolean;
+  }> = [];
+  private lastFacingByPlayer = new Map<string, { fx: number; fy: number; wasMoving: boolean }>();
   private aimMode: AimMode = 'none';
   private dragCandidatePlayer: PlayerEntity | null = null;
   private draftPath: Vec2[] = [];
   private routeDragLength = 0;
   private passAimWorld: Vec2 = { x: PITCH_CX, y: PITCH_CY };
+  private hoverWorldPoint: Vec2 | null = null;
+  private hoveredPassReceiver: PlayerEntity | null = null;
+  private tacticalSlowManual = false;
+  private radarRefreshTimer = 0;
+  private auraRefreshTimer = 0;
+  private hitstopUntil = 0;
 
   private isDuelActive = false;
   private isMatchReady = false;
@@ -184,6 +212,7 @@ export class MatchScene extends Phaser.Scene {
   private activeTactic: TeamTactic = 'balanced';
   private cutsceneMode: CutsceneFrequencyMode = loadCutsceneFrequencyMode();
   private cutsceneBgMode: CutsceneBackgroundMode = loadCutsceneBackgroundMode();
+  private cutsceneSpeedMode: CutsceneSpeedMode = loadCutsceneSpeedMode();
   private activeMatchSetup: PvpMatchSetup | null = null;
   private setupToken = 0;
   private readonly hissatsuProgress = defaultHissatsuProgress;
@@ -224,10 +253,23 @@ export class MatchScene extends Phaser.Scene {
     this.duelOverlay = overlayCandidate ?? null;
     this.cutsceneOverlay = cutsceneCandidate ?? null;
 
-    // 1. Dibujar el campo vertical de 2200x3200
+    // 1. Dibujar el campo vertical compacto + capa dinámica para ondulación de redes de gol
     const pitchGraphics = this.add.graphics();
     pitchGraphics.setDepth(0);
     this.drawVerticalPitch(pitchGraphics);
+
+    this.goalNetGraphics = this.add.graphics();
+    this.goalNetGraphics.setDepth(5);
+    this.redrawGoalNets(0);
+
+    // Pool ligero de 20 partículas de polvo de césped (sin asignaciones por frame)
+    this.dustPool = [];
+    for (let i = 0; i < 20; i++) {
+      const puff = this.add.circle(0, 0, 3.5, 0xe2e8f0, 0);
+      puff.setDepth(16);
+      puff.setVisible(false);
+      this.dustPool.push({ sprite: puff, vx: 0, vy: 0, life: 0, maxLife: 0.35, active: false });
+    }
 
     // 2. Capas gráficas para rutas amarillas, apuntado de pase y cono azul de bloqueo de tiro
     this.pathGraphics = this.add.graphics();
@@ -253,18 +295,56 @@ export class MatchScene extends Phaser.Scene {
 
     // Desactivar menú contextual en el canvas para cámara libre fija con clic derecho
     this.input.mouse?.disableContextMenu();
-    const handleSpaceKey = (): void => {
-      if (this.isMatchReady && !this.isDuelActive) {
-        this.centerCameraOnBall();
+    const handleWindowKeyDown = (ev: KeyboardEvent): void => {
+      if (!this.isMatchReady || this.cutsceneOverlay?.isActive()) {
+        return;
+      }
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+        return;
+      }
+      if (ev.code === 'Space') {
+        if (!this.isDuelActive) {
+          ev.preventDefault();
+          this.centerCameraOnBall();
+        }
+        return;
+      }
+      if (ev.code === 'Tab' || ev.code === 'KeyC') {
+        if (!this.isDuelActive) {
+          ev.preventDefault();
+          this.tacticalSlowManual = !this.tacticalSlowManual;
+          this.topHud?.setTacticalSlowActive(this.tacticalSlowManual, false);
+        }
+        return;
+      }
+      if (this.isDuelActive) {
+        return;
+      }
+      if (ev.code === 'Digit1') {
+        this.activeTactic = 'defensive';
+        this.topHud?.setTactic('defensive');
+      } else if (ev.code === 'Digit2') {
+        this.activeTactic = 'balanced';
+        this.topHud?.setTactic('balanced');
+      } else if (ev.code === 'Digit3') {
+        this.activeTactic = 'offensive';
+        this.topHud?.setTactic('offensive');
+      } else if (ev.code === 'KeyP') {
+        this.openBenchOverlay('pause');
+      } else if (ev.code === 'KeyQ') {
+        this.cycleNearbyBluePlayer(-1);
+      } else if (ev.code === 'KeyE') {
+        this.cycleNearbyBluePlayer(1);
       }
     };
-    this.input.keyboard?.on('keydown-SPACE', handleSpaceKey);
+    window.addEventListener('keydown', handleWindowKeyDown);
 
     this.scale.on('resize', this.handleScaleResize, this);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.isSceneShutdown = true;
       this.scale.off('resize', this.handleScaleResize, this);
-      this.input.keyboard?.off('keydown-SPACE', handleSpaceKey);
+      window.removeEventListener('keydown', handleWindowKeyDown);
       this.duelOverlay?.close();
       this.topHud?.hideDuel();
       this.topHud?.setFreeCameraActive(false);
@@ -306,8 +386,22 @@ export class MatchScene extends Phaser.Scene {
     this.topHud?.onCutsceneModeChange((mode) => {
       this.cutsceneMode = mode;
     });
+    this.topHud?.onCutsceneSpeedChange((speed) => {
+      this.cutsceneSpeedMode = speed;
+    });
     this.topHud?.onCutsceneBgChange((bgMode) => {
       this.cutsceneBgMode = bgMode;
+    });
+    this.topHud?.onTacticalSlowToggle(() => {
+      if (this.isMatchReady && !this.isDuelActive) {
+        this.tacticalSlowManual = !this.tacticalSlowManual;
+        this.topHud?.setTacticalSlowActive(this.tacticalSlowManual, false);
+      }
+    });
+    this.topHud?.onRadarClick((normX, normY) => {
+      if (this.isMatchReady && !this.isDuelActive) {
+        this.panCameraFromRadar(normX, normY);
+      }
     });
 
     // 5. Configurar controles: 1º Clic portería (Tiro), 2º Jugador azul (Ruta), 3º Césped (Pase)
@@ -618,13 +712,34 @@ export class MatchScene extends Phaser.Scene {
   }
 
   public override update(_time: number, delta: number): void {
-    // Pausar completamente la acción mientras cargan los datos o haya un duelo en curso
+    const now = this.time.now;
+    const rawDeltaSeconds = Math.min(delta / 1000, 0.05);
+
+    // Mantener animaciones ligeras de partículas y ondulación de red aunque salte un duelo/celebración
+    this.updateDustPool(rawDeltaSeconds);
+    this.updateGoalNetRipple(now);
+
+    // Pausar completamente la simulación mientras cargan los datos, hay duelo o hitstop breve
     if (!this.isMatchReady || this.isDuelActive) {
+      if (this.isMatchReady) {
+        this.radarRefreshTimer += rawDeltaSeconds;
+        if (this.radarRefreshTimer >= 0.12) {
+          this.radarRefreshTimer = 0;
+          this.renderRadarMinimap();
+        }
+      }
       return;
     }
 
-    const now = this.time.now;
-    const deltaSeconds = Math.min(delta / 1000, 0.05);
+    if (now < this.hitstopUntil) {
+      return;
+    }
+
+    // Cámara lenta táctica (0.2x) al mantener trazado de ruta O cuando el botón/tecla Tab/C está activo
+    const autoSlow = this.aimMode === 'route';
+    const slowActive = this.tacticalSlowManual || autoSlow;
+    this.topHud?.setTacticalSlowActive(slowActive, autoSlow && !this.tacticalSlowManual);
+    const deltaSeconds = slowActive ? rawDeltaSeconds * 0.2 : rawDeltaSeconds;
 
     // Si un portero tiene el balón, ejecuta su pase automático tras 280ms
     this.updateGoalkeeperAutoPass(now);
@@ -672,6 +787,7 @@ export class MatchScene extends Phaser.Scene {
       if (this.ballCarrier === blue) {
         carrierMoved = moved;
       }
+      this.maybeSpawnFootstepDust(blue, moved);
       blue.setDepth(20 + blue.y * 0.01);
     }
 
@@ -692,25 +808,38 @@ export class MatchScene extends Phaser.Scene {
       if (this.ballCarrier === red) {
         carrierMoved = moved;
       }
+      this.maybeSpawnFootstepDust(red, moved);
       red.setDepth(20 + red.y * 0.01);
     }
 
-    // Física del balón libre (pase con fricción) o conducción pegada a los pies
+    // Física del balón libre (pase con fricción + arco) o conducción pegada a los pies
     this.updateBall(deltaSeconds, carrierMoved, now);
 
     // Comprobar disparo de duelo (única forma de cambiar posesión si alguien tiene el balón)
     this.checkDuelTrigger(now);
 
     // Cámara sigue suavemente y de forma continua al balón/portador salvo en modo Libre
-    this.updateCameraFollow(deltaSeconds, now);
+    this.updateCameraFollow(rawDeltaSeconds, now);
 
-    // Redibujar rutas amarillas y línea azul/roja de rango de pase
+    // Redibujar rutas amarillas animadas, guía de pase en hover y radar 11v11
     this.renderRouteLines();
     this.renderPassAimLine(now);
 
+    this.radarRefreshTimer += rawDeltaSeconds;
+    if (this.radarRefreshTimer >= 0.05) {
+      this.radarRefreshTimer = 0;
+      this.renderRadarMinimap();
+    }
+
+    this.auraRefreshTimer += rawDeltaSeconds;
+    if (this.auraRefreshTimer >= 0.25) {
+      this.auraRefreshTimer = 0;
+      this.syncPlayerStatusAuras();
+    }
+
     // Sincronizar botón de Tiro Lejano (L) y barra de fatiga PE del jugador seleccionado
     this.syncLongShotHudState();
-    this.hudRefreshTimer += deltaSeconds;
+    this.hudRefreshTimer += rawDeltaSeconds;
     if (this.hudRefreshTimer >= 0.35) {
       this.hudRefreshTimer = 0;
       this.topHud?.setSelectedPlayer(this.selectedPlayer.profile);
@@ -773,8 +902,13 @@ export class MatchScene extends Phaser.Scene {
     this.ballCarrier = player;
     this.ballVx = 0;
     this.ballVy = 0;
+    this.setBallHeight(0);
+    this.passArcPeakHeight = 0;
     this.lastPasser = null;
     this.intendedPassReceiver = null;
+    for (const p of this.allPlayers) {
+      p.setBallCarrierState(p === player);
+    }
 
     if (player.team === 'player' && player.role !== 'POR') {
       this.setSelectedPlayer(player);
@@ -1437,6 +1571,10 @@ export class MatchScene extends Phaser.Scene {
     defender: PlayerEntity,
     userRole: 'attacker' | 'defender',
   ): void {
+    const hitstopMs = 75;
+    this.hitstopUntil = this.time.now + hitstopMs;
+    this.spawnDustBurst(attacker.x, attacker.y, 4);
+    this.cameras.main.shake(90, 0.003);
     this.pauseForDuel();
 
     const userEntity = userRole === 'attacker' ? attacker : defender;
@@ -1805,6 +1943,12 @@ export class MatchScene extends Phaser.Scene {
       return;
     }
 
+    const allyIds = this.getNearestTeammates(actor, 2);
+    const allySquad = actor.team === 'player' ? this.bluePlayers : this.redPlayers;
+    const allyFaceIds = allyIds
+      .map((rid) => allySquad.find((p) => p.profile.romId === rid)?.profile.faceId)
+      .filter((fid): fid is number => typeof fid === 'number');
+
     this.duelOverlay?.close();
     await this.cutsceneOverlay.play({
       animBaseId,
@@ -1816,13 +1960,16 @@ export class MatchScene extends Phaser.Scene {
       actorFaceId: actor.profile.faceId,
       actorIsGk: actor.role === 'POR',
       actorKit: actor.team === 'player' ? 'home' : 'away',
-      allyRomIds: this.getNearestTeammates(actor, 2),
+      allyRomIds: allyIds,
+      allyFaceIds,
       opponentRomId: opts.opponent?.profile.romId,
       opponentKit: opts.opponent ? (opts.opponent.team === 'player' ? 'home' : 'away') : undefined,
       opponentAllyRomIds: opts.opponent ? this.getNearestTeammates(opts.opponent, 2) : undefined,
       elementLabel: tech.element,
+      specialTag: tech.specialTag ?? null,
       branch: opts.branch ?? 'main',
       backgroundMode: this.cutsceneBgMode,
+      playbackSpeed: this.cutsceneSpeedMode,
     });
   }
 
@@ -1844,11 +1991,14 @@ export class MatchScene extends Phaser.Scene {
   ): void {
     const dist = distanceBetween(fromPos, toPos);
     const isHissatsu = Boolean(choice.isHissatsu && choice.hissatsu);
+    const isLong = Boolean(choice.hissatsu?.isLongShot);
     const isFire = choice.hissatsu?.element === 'FUEGO';
     const durationMs = clamp(Math.round(dist * (isHissatsu ? 0.56 : 0.48)), 280, 740);
     const trailColor = isFire ? 0xf97316 : isHissatsu ? 0x38bdf8 : 0xe2e8f0;
+    const peakHeight = isLong ? 46 : isHissatsu ? 30 : 20;
 
     this.ball.setPosition(fromPos.x, fromPos.y);
+    this.setBallHeight(0);
     this.shotTrailGraphics.clear();
     const state = { t: 0 };
 
@@ -1867,23 +2017,26 @@ export class MatchScene extends Phaser.Scene {
         }
         const x = Phaser.Math.Linear(fromPos.x, toPos.x, state.t);
         const y = Phaser.Math.Linear(fromPos.y, toPos.y, state.t);
+        const arcH = Math.sin(state.t * Math.PI) * peakHeight;
         this.ball.setPosition(x, y);
+        this.setBallHeight(arcH);
         this.ball.setDepth(28);
         this.ballGraphic.rotation += 0.42;
 
-        // Estela ligera en un solo objeto Graphics (0 creación de partículas ni tweens por frame)
+        // Estela ligera elevada siguiendo la altura visual del balón
         const tailT = Math.max(0, state.t - 0.18);
         const tailX = Phaser.Math.Linear(fromPos.x, toPos.x, tailT);
-        const tailY = Phaser.Math.Linear(fromPos.y, toPos.y, tailT);
+        const tailY = Phaser.Math.Linear(fromPos.y, toPos.y, tailT) - Math.sin(tailT * Math.PI) * peakHeight * 0.82;
+        const ballVisualY = y - arcH * 0.82;
         this.shotTrailGraphics.clear();
         this.shotTrailGraphics.lineStyle(isHissatsu ? 12 : 6, trailColor, isHissatsu ? 0.45 : 0.3);
         this.shotTrailGraphics.beginPath();
         this.shotTrailGraphics.moveTo(tailX, tailY);
-        this.shotTrailGraphics.lineTo(x, y);
+        this.shotTrailGraphics.lineTo(x, ballVisualY);
         this.shotTrailGraphics.strokePath();
         if (isHissatsu) {
           this.shotTrailGraphics.fillStyle(0xfef08a, 0.72);
-          this.shotTrailGraphics.fillCircle(x, y, 10);
+          this.shotTrailGraphics.fillCircle(x, ballVisualY, 10);
         }
 
         const cx = clamp(x, halfViewW, Math.max(halfViewW, VERTICAL_PITCH.worldWidth - halfViewW));
@@ -1894,6 +2047,7 @@ export class MatchScene extends Phaser.Scene {
         );
       },
       onComplete: () => {
+        this.setBallHeight(0);
         this.shotTrailGraphics.clear();
         if (!this.isSceneShutdown) {
           onArrive();
@@ -1907,6 +2061,9 @@ export class MatchScene extends Phaser.Scene {
     keeper: PlayerEntity,
     longShotOnly = false,
   ): void {
+    this.hitstopUntil = this.time.now + 70;
+    this.spawnDustBurst(shooter.x, shooter.y, 4);
+    this.cameras.main.shake(90, 0.003);
     this.pauseForDuel();
     this.setSelectedPlayer(shooter);
 
@@ -2066,6 +2223,9 @@ export class MatchScene extends Phaser.Scene {
     keeper: PlayerEntity,
     forcedHissatsu?: ShotChoice['hissatsu'],
   ): void {
+    this.hitstopUntil = this.time.now + 70;
+    this.spawnDustBurst(shooter.x, shooter.y, 4);
+    this.cameras.main.shake(90, 0.003);
     this.pauseForDuel();
 
     const shooterPos: Vec2 = { x: shooter.x, y: shooter.y };
@@ -2403,6 +2563,19 @@ export class MatchScene extends Phaser.Scene {
           if (this.isSceneShutdown || !this.duelOverlay) {
             return;
           }
+          // Celebración sobre el césped: balón entra en la red + ondulación visible + compañeros mirando al goleador
+          const goalSide = isPlayerShooting ? 'top' : 'bottom';
+          this.triggerGoalNetRipple(goalSide);
+          this.ball.setPosition(
+            PITCH_CX,
+            isPlayerShooting ? PITCH_TOP - VERTICAL_PITCH.goalDepth * 0.55 : PITCH_BOTTOM + VERTICAL_PITCH.goalDepth * 0.55,
+          );
+          this.orientTeammatesToScorer(shooter);
+          await new Promise<void>((res) => window.setTimeout(res, 380));
+          if (this.isSceneShutdown || !this.duelOverlay) {
+            return;
+          }
+
           this.shotConeGraphics.clear();
           this.topHud?.hideDuel();
           this.duelOverlay.showGoalCelebration(
@@ -2722,7 +2895,7 @@ export class MatchScene extends Phaser.Scene {
   private createBall(x: number, y: number): Phaser.GameObjects.Container {
     const container = this.add.container(x, y);
 
-    const shadow = this.add.ellipse(0, 5, 16, 8, 0x000000, 0.35);
+    const shadow = this.add.ellipse(0, 6, 16, 8, 0x000000, 0.36);
     const gfx = this.add.graphics();
     gfx.fillStyle(0xffffff, 1);
     gfx.fillCircle(0, 0, 7.5);
@@ -2736,9 +2909,23 @@ export class MatchScene extends Phaser.Scene {
     gfx.fillCircle(4, -3, 1.5);
     gfx.fillCircle(0, 4.5, 1.5);
 
+    this.ballShadow = shadow;
     this.ballGraphic = gfx;
     container.add([shadow, gfx]);
     return container;
+  }
+
+  private setBallHeight(heightPx: number): void {
+    const h = clamp(heightPx, 0, 60);
+    this.ballHeight = h;
+    if (this.ballGraphic) {
+      this.ballGraphic.y = -h;
+      this.ballGraphic.setScale(1 + h * 0.011);
+    }
+    if (this.ballShadow) {
+      this.ballShadow.setScale(Math.max(0.52, 1 - h * 0.008));
+      this.ballShadow.setAlpha(Math.max(0.14, 0.36 - h * 0.004));
+    }
   }
 
   private findBlueOutfieldPlayerNear(worldPoint: Vec2, maxRadius: number): PlayerEntity | null {
@@ -2780,6 +2967,9 @@ export class MatchScene extends Phaser.Scene {
         this.topHud?.setFreeCameraActive(true);
         return;
       }
+
+      // Registrar posición del cursor sobre el césped para la guía de pase en hover
+      this.hoverWorldPoint = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
 
       if (!pointer.leftButtonDown()) {
         return;
@@ -2868,6 +3058,9 @@ export class MatchScene extends Phaser.Scene {
         cam.centerOn(nextMidX, nextMidY);
         return;
       }
+
+      // Registrar posición del cursor sobre el césped para la guía de pase en hover
+      this.hoverWorldPoint = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
 
       if (!pointer.leftButtonDown()) {
         return;
@@ -3038,7 +3231,15 @@ export class MatchScene extends Phaser.Scene {
 
     this.ballVx = dirX * passSpeed;
     this.ballVy = dirY * passSpeed;
+    this.passArcStartPos = { x: this.ball.x, y: this.ball.y };
+    this.passArcTotalDist = effectiveDist;
+    // Pases largos (>160px) toman un arco parabólico visible con sombra separada
+    this.passArcPeakHeight = effectiveDist > 160 ? clamp((effectiveDist - 140) * 0.14, 10, 24) : 0;
     this.ballCarrier = null;
+    for (const p of this.allPlayers) {
+      p.setBallCarrierState(false);
+    }
+    this.spawnDustBurst(passer.x, passer.y, 3);
     this.lastPasser = passer;
     this.intendedPassReceiver = receiver;
     this.passIgnoreUntil = now + 220;
@@ -3080,6 +3281,57 @@ export class MatchScene extends Phaser.Scene {
 
   private renderPassAimLine(now: number): void {
     this.passAimGraphics.clear();
+
+    const canShowBluePass =
+      !this.isDuelActive &&
+      this.ballCarrier !== null &&
+      this.ballCarrier.team === 'player' &&
+      this.ballCarrier.role !== 'POR';
+
+    // 1. Guía de pase en hover (anillo bajo receptor + línea discontinua tenue desde el portador)
+    let nextHoverReceiver: PlayerEntity | null = null;
+    if (canShowBluePass && this.aimMode === 'none' && this.hoverWorldPoint && this.ballCarrier) {
+      const origin: Vec2 = { x: this.ballCarrier.x, y: this.ballCarrier.y };
+      const distCursor = distanceBetween(this.hoverWorldPoint, origin);
+      if (distCursor > CARRIER_PASS_DEADZONE_RADIUS) {
+        const resolved = this.resolvePassTargetWithMagnet(this.hoverWorldPoint, this.ballCarrier, now);
+        nextHoverReceiver = resolved.snappedTeammate;
+        const target = resolved.point;
+        const dx = target.x - origin.x;
+        const dy = target.y - origin.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 14) {
+          const inRange = dist <= MAX_PASS_RANGE;
+          const color = resolved.snappedTeammate
+            ? inRange
+              ? 0x38bdf8
+              : 0xf87171
+            : inRange
+              ? 0xbae6fd
+              : 0xf87171;
+          const dashLen = 10;
+          const gapLen = 8;
+          const step = dashLen + gapLen;
+          const phase = (now * 0.04) % step;
+          this.passAimGraphics.lineStyle(2.2, color, resolved.snappedTeammate ? 0.65 : 0.32);
+          for (let d = phase; d < dist; d += step) {
+            const dEnd = Math.min(dist, d + dashLen);
+            const t0 = d / dist;
+            const t1 = dEnd / dist;
+            this.passAimGraphics.beginPath();
+            this.passAimGraphics.moveTo(origin.x + dx * t0, origin.y + dy * t0);
+            this.passAimGraphics.lineTo(origin.x + dx * t1, origin.y + dy * t1);
+            this.passAimGraphics.strokePath();
+          }
+        }
+      }
+    }
+
+    if (this.hoveredPassReceiver !== nextHoverReceiver) {
+      this.hoveredPassReceiver?.setPassTargetHighlight(false);
+      nextHoverReceiver?.setPassTargetHighlight(true);
+      this.hoveredPassReceiver = nextHoverReceiver;
+    }
 
     if (
       this.isDuelActive ||
@@ -3181,12 +3433,23 @@ export class MatchScene extends Phaser.Scene {
         this.ball.setPosition(nextX, nextY);
         this.ballGraphic.rotation += speed * deltaSeconds * 0.04;
 
+        // Arco parabólico de altura en pases largos
+        if (this.passArcPeakHeight > 0 && this.passArcTotalDist > 10) {
+          const traveled = distanceBetween(this.passArcStartPos, { x: nextX, y: nextY });
+          const frac = clamp(traveled / this.passArcTotalDist, 0, 1);
+          this.setBallHeight(Math.sin(frac * Math.PI) * this.passArcPeakHeight);
+        } else if (this.ballHeight > 0) {
+          this.setBallHeight(Math.max(0, this.ballHeight - deltaSeconds * 65));
+        }
+
         const damp = Math.exp(-BALL_FRICTION_RATE * deltaSeconds);
         this.ballVx *= damp;
         this.ballVy *= damp;
         if (Math.hypot(this.ballVx, this.ballVy) < 8) {
           this.ballVx = 0;
           this.ballVy = 0;
+          this.setBallHeight(0);
+          this.passArcPeakHeight = 0;
         }
       }
 
@@ -3302,13 +3565,40 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private drawArrowRoute(points: Vec2[], alpha: number): void {
-    this.strokePolyline(this.pathGraphics, points, 5.5, COLORS.pathOutline, alpha * 0.65);
-    this.strokePolyline(this.pathGraphics, points, 3.2, COLORS.pathYellow, alpha);
+    this.strokePolyline(this.pathGraphics, points, 6, COLORS.pathOutline, alpha * 0.65);
+    this.strokePolyline(this.pathGraphics, points, 3.4, COLORS.pathYellow, alpha);
+
+    // Chevrons animados recorriendo la ruta trazada para dar sensación de dirección viva
+    const now = this.time.now;
+    let accumDist = 0;
+    const spacing = 42;
+    const phase = (now * 0.065) % spacing;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1];
+      const b = points[i];
+      const seg = distanceBetween(a, b);
+      if (seg < 1) continue;
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
+      let d = spacing - ((accumDist + spacing - phase) % spacing);
+      while (d < seg) {
+        const t = d / seg;
+        const cx = a.x + (b.x - a.x) * t;
+        const cy = a.y + (b.y - a.y) * t;
+        this.pathGraphics.lineStyle(2, 0xfef9c3, alpha * 0.9);
+        this.pathGraphics.beginPath();
+        this.pathGraphics.moveTo(cx - Math.cos(angle - 0.65) * 6, cy - Math.sin(angle - 0.65) * 6);
+        this.pathGraphics.lineTo(cx, cy);
+        this.pathGraphics.lineTo(cx - Math.cos(angle + 0.65) * 6, cy - Math.sin(angle + 0.65) * 6);
+        this.pathGraphics.strokePath();
+        d += spacing;
+      }
+      accumDist += seg;
+    }
 
     const end = points[points.length - 1];
     const prev = points[points.length - 2];
     const angle = Math.atan2(end.y - prev.y, end.x - prev.x);
-    const headLen = 11;
+    const headLen = 12;
     const spread = 0.55;
 
     const leftX = end.x - Math.cos(angle - spread) * headLen;
@@ -3325,6 +3615,248 @@ export class MatchScene extends Phaser.Scene {
     this.pathGraphics.closePath();
     this.pathGraphics.fillPath();
     this.pathGraphics.strokePath();
+  }
+
+  private panCameraFromRadar(normX: number, normY: number): void {
+    const cam = this.cameras.main;
+    this.isFreeCameraActive = true;
+    this.isFreeCameraDragging = false;
+    cam.stopFollow();
+    this.topHud?.setFreeCameraActive(true);
+    const halfViewW = cam.width / (2 * cam.zoom);
+    const halfViewH = cam.height / (2 * cam.zoom);
+    const targetX = clamp(
+      normX * VERTICAL_PITCH.worldWidth,
+      halfViewW,
+      Math.max(halfViewW, VERTICAL_PITCH.worldWidth - halfViewW),
+    );
+    const targetY = clamp(
+      normY * VERTICAL_PITCH.worldHeight,
+      halfViewH,
+      Math.max(halfViewH, VERTICAL_PITCH.worldHeight - halfViewH),
+    );
+    cam.centerOn(targetX, targetY);
+  }
+
+  private cycleNearbyBluePlayer(dir: 1 | -1): void {
+    const candidates = this.bluePlayers
+      .filter((p) => p.role !== 'POR')
+      .sort(
+        (a, b) =>
+          distanceBetween({ x: a.x, y: a.y }, { x: this.ball.x, y: this.ball.y }) -
+          distanceBetween({ x: b.x, y: b.y }, { x: this.ball.x, y: this.ball.y }),
+      );
+    if (candidates.length === 0) return;
+    const curIdx = candidates.indexOf(this.selectedPlayer);
+    const nextIdx =
+      curIdx === -1 ? 0 : (curIdx + dir + candidates.length) % candidates.length;
+    this.setSelectedPlayer(candidates[nextIdx]);
+  }
+
+  private syncPlayerStatusAuras(): void {
+    for (const blue of this.bluePlayers) {
+      const hasL = blue.role !== 'POR' && getAffordableLongShots(blue.profile).length > 0;
+      blue.setHasLongShotAura(hasL);
+    }
+    for (const red of this.redPlayers) {
+      red.setHasLongShotAura(false);
+    }
+  }
+
+  private renderRadarMinimap(): void {
+    const canvas = this.topHud?.getRadarCanvas();
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const w = canvas.width;
+    const h = canvas.height;
+    const sx = w / VERTICAL_PITCH.worldWidth;
+    const sy = h / VERTICAL_PITCH.worldHeight;
+
+    // Fondo césped
+    ctx.fillStyle = '#15421f';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#1f5e2c';
+    ctx.fillRect(
+      VERTICAL_PITCH.fieldX * sx,
+      VERTICAL_PITCH.fieldY * sy,
+      VERTICAL_PITCH.fieldWidth * sx,
+      VERTICAL_PITCH.fieldHeight * sy,
+    );
+
+    // Líneas reglamentarias del minimapa
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(
+      VERTICAL_PITCH.fieldX * sx,
+      VERTICAL_PITCH.fieldY * sy,
+      VERTICAL_PITCH.fieldWidth * sx,
+      VERTICAL_PITCH.fieldHeight * sy,
+    );
+    ctx.beginPath();
+    ctx.moveTo(VERTICAL_PITCH.fieldX * sx, PITCH_CY * sy);
+    ctx.lineTo((VERTICAL_PITCH.fieldX + VERTICAL_PITCH.fieldWidth) * sx, PITCH_CY * sy);
+    ctx.stroke();
+
+    // Puntos rivales (rojos) y propios (azules)
+    for (const red of this.redPlayers) {
+      ctx.fillStyle = red.role === 'POR' ? '#c084fc' : '#f87171';
+      ctx.beginPath();
+      ctx.arc(red.x * sx, red.y * sy, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const blue of this.bluePlayers) {
+      ctx.fillStyle = blue.role === 'POR' ? '#fb923c' : '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(blue.x * sx, blue.y * sy, blue === this.selectedPlayer ? 3.0 : 2.3, 0, Math.PI * 2);
+      ctx.fill();
+      if (blue === this.selectedPlayer) {
+        ctx.strokeStyle = '#facc15';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+    }
+
+    // Balón
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(this.ball.x * sx, this.ball.y * sy, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Rectángulo de la vista actual de la cámara
+    const cam = this.cameras.main;
+    const viewW = cam.width / cam.zoom;
+    const viewH = cam.height / cam.zoom;
+    const vx = (cam.midPoint.x - viewW / 2) * sx;
+    const vy = (cam.midPoint.y - viewH / 2) * sy;
+    ctx.strokeStyle = this.isFreeCameraActive ? 'rgba(250,204,21,0.9)' : 'rgba(248,250,252,0.75)';
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(vx, vy, viewW * sx, viewH * sy);
+  }
+
+  private spawnDustBurst(x: number, y: number, count = 2): void {
+    let spawned = 0;
+    for (const p of this.dustPool) {
+      if (p.active) continue;
+      p.active = true;
+      p.life = 0;
+      p.maxLife = 0.28 + Math.random() * 0.16;
+      p.vx = (Math.random() - 0.5) * 34;
+      p.vy = (Math.random() - 0.5) * 26;
+      p.sprite.setPosition(x + (Math.random() - 0.5) * 8, y + 10);
+      p.sprite.setRadius(2.4 + Math.random() * 2.2);
+      p.sprite.setFillStyle(Math.random() < 0.5 ? 0xd9f99d : 0xf1f5f9, 0.55);
+      p.sprite.setVisible(true);
+      spawned += 1;
+      if (spawned >= count) break;
+    }
+  }
+
+  private maybeSpawnFootstepDust(player: PlayerEntity, moved: boolean): void {
+    const prev = this.lastFacingByPlayer.get(player.entityId);
+    if (moved) {
+      if (!prev || !prev.wasMoving) {
+        this.spawnDustBurst(player.x, player.y, 2);
+      } else {
+        const dot = prev.fx * player.facingX + prev.fy * player.facingY;
+        if (dot < 0.45) {
+          this.spawnDustBurst(player.x, player.y, 2);
+        }
+      }
+    }
+    this.lastFacingByPlayer.set(player.entityId, {
+      fx: player.facingX,
+      fy: player.facingY,
+      wasMoving: moved,
+    });
+  }
+
+  private updateDustPool(deltaSeconds: number): void {
+    for (const p of this.dustPool) {
+      if (!p.active) continue;
+      p.life += deltaSeconds;
+      if (p.life >= p.maxLife) {
+        p.active = false;
+        p.sprite.setVisible(false);
+        continue;
+      }
+      const t = p.life / p.maxLife;
+      p.sprite.x += p.vx * deltaSeconds;
+      p.sprite.y += p.vy * deltaSeconds;
+      p.sprite.setScale(1 + t * 0.9);
+      p.sprite.setAlpha((1 - t) * 0.5);
+    }
+  }
+
+  private triggerGoalNetRipple(side: 'top' | 'bottom'): void {
+    this.goalNetRippleSide = side;
+    this.goalNetRippleStart = this.time.now;
+  }
+
+  private updateGoalNetRipple(now: number): void {
+    if (!this.goalNetRippleSide) return;
+    const elapsed = (now - this.goalNetRippleStart) / 1000;
+    if (elapsed >= 1.1) {
+      this.goalNetRippleSide = null;
+      this.redrawGoalNets(0);
+      return;
+    }
+    this.redrawGoalNets(elapsed);
+  }
+
+  private redrawGoalNets(rippleElapsed: number): void {
+    if (!this.goalNetGraphics) return;
+    this.goalNetGraphics.clear();
+    const { fieldX, fieldY, fieldWidth, fieldHeight, goalWidth, goalDepth } = VERTICAL_PITCH;
+    const cx = fieldX + fieldWidth / 2;
+    const bottomY = fieldY + fieldHeight;
+    const goalLeft = cx - goalWidth / 2;
+
+    const drawNet = (gx: number, gy: number, side: 'top' | 'bottom'): void => {
+      const active = this.goalNetRippleSide === side && rippleElapsed > 0;
+      const damp = active ? Math.exp(-rippleElapsed * 2.6) : 0;
+      const amp = active ? 7.5 * damp : 0;
+      this.goalNetGraphics.lineStyle(1.6, active ? 0xf8fafc : COLORS.goalNetGrid, active ? 0.65 : 0.36);
+      const cellSize = 18;
+      for (let dx = cellSize; dx < goalWidth; dx += cellSize) {
+        const wave = amp * Math.sin(rippleElapsed * 28 + dx * 0.08);
+        this.goalNetGraphics.beginPath();
+        this.goalNetGraphics.moveTo(gx + dx, gy);
+        this.goalNetGraphics.lineTo(gx + dx + wave * 0.5, gy + goalDepth * 0.5 + wave);
+        this.goalNetGraphics.lineTo(gx + dx, gy + goalDepth);
+        this.goalNetGraphics.strokePath();
+      }
+      for (let dy = cellSize; dy < goalDepth; dy += cellSize) {
+        const wave = amp * Math.cos(rippleElapsed * 24 + dy * 0.12);
+        this.goalNetGraphics.beginPath();
+        this.goalNetGraphics.moveTo(gx, gy + dy);
+        this.goalNetGraphics.lineTo(gx + goalWidth * 0.5, gy + dy + wave);
+        this.goalNetGraphics.lineTo(gx + goalWidth, gy + dy);
+        this.goalNetGraphics.strokePath();
+      }
+    };
+
+    drawNet(goalLeft, fieldY - goalDepth, 'top');
+    drawNet(goalLeft, bottomY, 'bottom');
+  }
+
+  private orientTeammatesToScorer(scorer: PlayerEntity): void {
+    const squad = scorer.team === 'player' ? this.bluePlayers : this.redPlayers;
+    for (const mate of squad) {
+      if (mate === scorer || mate.role === 'POR') continue;
+      const dx = scorer.x - mate.x;
+      const dy = scorer.y - mate.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 10 && d < 360) {
+        mate.facingX = dx / d;
+        mate.facingY = dy / d;
+        mate.setPosition(mate.x + (dx / d) * 14, mate.y + (dy / d) * 14);
+      }
+    }
   }
 
   private strokePolyline(
@@ -3533,23 +4065,6 @@ export class MatchScene extends Phaser.Scene {
   ): void {
     g.fillStyle(COLORS.goalNetBg, 0.36);
     g.fillRect(gx, gy, width, depth);
-
-    g.lineStyle(1.5, COLORS.goalNetGrid, 0.35);
-    const cellSize = 18;
-
-    for (let dx = cellSize; dx < width; dx += cellSize) {
-      g.beginPath();
-      g.moveTo(gx + dx, gy);
-      g.lineTo(gx + dx, gy + depth);
-      g.strokePath();
-    }
-
-    for (let dy = cellSize; dy < depth; dy += cellSize) {
-      g.beginPath();
-      g.moveTo(gx, gy + dy);
-      g.lineTo(gx + width, gy + dy);
-      g.strokePath();
-    }
 
     g.lineStyle(6, COLORS.goalPost, 1);
     g.beginPath();

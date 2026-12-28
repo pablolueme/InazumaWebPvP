@@ -2974,3 +2974,188 @@ body {
     transform: translateY(0) scale(1);
   }
 }
+
+/* Radar 11v11 clicable en esquina inferior izquierda del campo */
+.field-radar-dock {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 6;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 5px;
+  border-radius: 8px;
+  background: rgba(9, 15, 29, 0.86);
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+.field-radar-canvas {
+  display: block;
+  width: 92px;
+  height: 128px;
+  border-radius: 4px;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+.field-radar-label {
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #94a3b8;
+}
+
+.field-float-btn--tactic {
+  background: rgba(15, 23, 42, 0.9);
+  border-color: rgba(148, 163, 184, 0.55);
+  color: #e2e8f0;
+  padding: 5px 9px;
+  font-size: 11px;
+}
+.field-float-btn--tactic.is-active {
+  background: rgba(234, 179, 8, 0.25);
+  border-color: #facc15;
+  color: #fef08a;
+}
+
+.field-hotkey-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 8px;
+  transform: translateX(-50%);
+  z-index: 5;
+  pointer-events: none;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(9, 15, 29, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #94a3b8;
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Acabado visual 3D: cortinilla DS, viñeta cinematográfica 16:9 y cartel elemental con retratos */
+.cutscene3d-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 3;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(2, 6, 23, 0.55) 100%);
+}
+
+.cutscene3d-wipe {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 8;
+  background: linear-gradient(135deg, #020617 0%, #0f172a 55%, #facc15 100%);
+  opacity: 0;
+}
+.cutscene3d-wipe.is-enter {
+  animation: ie2CutsceneWipeIn 210ms ease-out forwards;
+}
+.cutscene3d-wipe.is-exit {
+  animation: ie2CutsceneWipeOut 180ms ease-in forwards;
+}
+@keyframes ie2CutsceneWipeIn {
+  0% { opacity: 0.96; }
+  100% { opacity: 0; }
+}
+@keyframes ie2CutsceneWipeOut {
+  0% { opacity: 0; }
+  100% { opacity: 0.92; }
+}
+
+.cutscene3d-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  animation: ie2BannerSlideIn 260ms cubic-bezier(0.18, 0.89, 0.32, 1.1) both;
+}
+@keyframes ie2BannerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(-20px) skewX(-6deg);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) skewX(0deg);
+  }
+}
+
+.cutscene3d-banner--fuego {
+  border-color: #f97316;
+  box-shadow: 0 0 22px rgba(249, 115, 22, 0.38);
+}
+.cutscene3d-banner--aire {
+  border-color: #38bdf8;
+  box-shadow: 0 0 22px rgba(56, 189, 248, 0.38);
+}
+.cutscene3d-banner--bosque {
+  border-color: #22c55e;
+  box-shadow: 0 0 22px rgba(34, 197, 94, 0.38);
+}
+.cutscene3d-banner--montana {
+  border-color: #eab308;
+  box-shadow: 0 0 22px rgba(234, 179, 8, 0.38);
+}
+
+.cutscene3d-portraits {
+  display: flex;
+  align-items: center;
+}
+.cutscene3d-portrait {
+  width: 48px;
+  height: 48px;
+  border-radius: 6px;
+  border: 2px solid rgba(248, 250, 252, 0.7);
+  background: #020617;
+  image-rendering: pixelated;
+  object-fit: cover;
+}
+.cutscene3d-portrait--ally {
+  width: 40px;
+  height: 40px;
+  margin-left: -8px;
+  border-color: rgba(250, 204, 21, 0.8);
+}
+.cutscene3d-banner-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cutscene3d-banner-kicker {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cutscene3d-el-pill,
+.cutscene3d-combo-pill,
+.cutscene3d-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+}
+.cutscene3d-el-pill {
+  background: rgba(255, 255, 255, 0.14);
+  color: #f8fafc;
+}
+.cutscene3d-combo-pill {
+  background: rgba(168, 85, 247, 0.35);
+  border: 1px solid #c084fc;
+  color: #f3e8ff;
+}
+.cutscene3d-tag--long {
+  background: #ea580c;
+  color: #fff;
+}
+.cutscene3d-tag--block {
+  background: #0284c7;
+  color: #fff;
+}

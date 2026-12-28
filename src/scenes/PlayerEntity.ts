@@ -77,16 +77,23 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   public stunnedUntil = 0;
 
   private readonly selectionRing: Phaser.GameObjects.Graphics;
+  private readonly carrierRing: Phaser.GameObjects.Graphics;
+  private readonly passTargetRing: Phaser.GameObjects.Graphics;
+  private readonly longShotAura: Phaser.GameObjects.Graphics;
   private readonly immuneRing: Phaser.GameObjects.Graphics;
   private readonly spriteGroup: Phaser.GameObjects.Container;
   private readonly chibiSprite: Phaser.GameObjects.Sprite | null;
   private readonly leftFoot: Phaser.GameObjects.Arc | null;
   private readonly rightFoot: Phaser.GameObjects.Arc | null;
   private readonly selectionArrow: Phaser.GameObjects.Graphics;
+  private readonly fatigueIndicator: Phaser.GameObjects.Graphics;
   private readonly stunIndicator: Phaser.GameObjects.Container;
 
   private manualPath: Vec2[] = [];
   private isSelected = false;
+  private isCarrier = false;
+  private isPassTarget = false;
+  private hasLongShotAura = false;
   private animTime = 0;
   private walkPhase = 0;
   private peDrainAccumulator = 0;
@@ -122,11 +129,35 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     teamRing.lineStyle(1.8, config.team === 'player' ? 0x38bdf8 : 0xf87171, 0.72);
     teamRing.strokeEllipse(0, 11, 28, 12);
 
-    // Aro amarillo sutil de selección en el césped
+    // Aro amarillo nítido de selección en el césped
     this.selectionRing = scene.add.graphics();
-    this.selectionRing.lineStyle(2.5, 0xfacc15, 0.9);
-    this.selectionRing.strokeEllipse(0, 11, 34, 15);
+    this.selectionRing.lineStyle(2.8, 0xfacc15, 0.95);
+    this.selectionRing.strokeEllipse(0, 11, 36, 16);
+    this.selectionRing.lineStyle(1.2, 0xfef9c3, 0.75);
+    this.selectionRing.strokeEllipse(0, 11, 41, 19);
     this.selectionRing.setVisible(false);
+
+    // Aro brillante de portador del balón
+    this.carrierRing = scene.add.graphics();
+    this.carrierRing.lineStyle(2.2, 0x38bdf8, 0.85);
+    this.carrierRing.strokeEllipse(0, 11, 32, 14);
+    this.carrierRing.setVisible(false);
+
+    // Aro cian de receptor potencial de pase al pasar el ratón
+    this.passTargetRing = scene.add.graphics();
+    this.passTargetRing.lineStyle(2.6, 0x38bdf8, 0.95);
+    this.passTargetRing.strokeEllipse(0, 11, 38, 17);
+    this.passTargetRing.fillStyle(0x38bdf8, 0.16);
+    this.passTargetRing.fillEllipse(0, 11, 38, 17);
+    this.passTargetRing.setVisible(false);
+
+    // Aura/destello sutil naranja bajo los pies cuando tiene técnica [L] pagable
+    this.longShotAura = scene.add.graphics();
+    this.longShotAura.fillStyle(0xf97316, 0.24);
+    this.longShotAura.fillEllipse(0, 11, 42, 18);
+    this.longShotAura.lineStyle(1.8, 0xfb923c, 0.9);
+    this.longShotAura.strokeEllipse(0, 11, 44, 19);
+    this.longShotAura.setVisible(false);
 
     // Aro brillante de inmunidad (1.5s tras ganar un duelo)
     this.immuneRing = scene.add.graphics();
@@ -183,6 +214,22 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     this.selectionArrow.strokePath();
     this.selectionArrow.setVisible(false);
 
+    // Gota de sudor compacta junto a la cabeza cuando el PE baja del 50 %
+    this.fatigueIndicator = scene.add.graphics();
+    this.fatigueIndicator.fillStyle(0x38bdf8, 0.95);
+    this.fatigueIndicator.lineStyle(1.4, 0x0c4a6e, 1);
+    this.fatigueIndicator.beginPath();
+    this.fatigueIndicator.moveTo(13, headTopY + 2);
+    this.fatigueIndicator.lineTo(17, headTopY + 9);
+    this.fatigueIndicator.lineTo(13, headTopY + 12);
+    this.fatigueIndicator.lineTo(9, headTopY + 9);
+    this.fatigueIndicator.closePath();
+    this.fatigueIndicator.fillPath();
+    this.fatigueIndicator.strokePath();
+    this.fatigueIndicator.fillStyle(0xe0f2fe, 0.9);
+    this.fatigueIndicator.fillCircle(12, headTopY + 8, 1.3);
+    this.fatigueIndicator.setVisible(false);
+
     // Indicador de aturdimiento (estrellas orbitando sobre la cabeza)
     this.stunIndicator = scene.add.container(0, headTopY - 2);
     const starA = scene.add.circle(-10, 0, 2.8, 0xfacc15).setStrokeStyle(1, 0x713f12);
@@ -193,11 +240,15 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
 
     this.add([
       shadow,
+      this.longShotAura,
       teamRing,
+      this.carrierRing,
+      this.passTargetRing,
       this.selectionRing,
       this.immuneRing,
       this.spriteGroup,
       nameLabel,
+      this.fatigueIndicator,
       this.selectionArrow,
       this.stunIndicator,
     ]);
@@ -232,6 +283,21 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
 
   public getSelected(): boolean {
     return this.isSelected;
+  }
+
+  public setBallCarrierState(carrying: boolean): void {
+    this.isCarrier = carrying;
+    this.carrierRing.setVisible(carrying);
+  }
+
+  public setPassTargetHighlight(active: boolean): void {
+    this.isPassTarget = active;
+    this.passTargetRing.setVisible(active);
+  }
+
+  public setHasLongShotAura(active: boolean): void {
+    this.hasLongShotAura = active;
+    this.longShotAura.setVisible(active);
   }
 
   public setManualPath(points: Vec2[]): void {
@@ -317,6 +383,33 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     if (this.isSelected) {
       this.selectionArrow.setVisible(!stunned);
       this.selectionArrow.y = Math.sin(this.animTime * 6) * 3;
+      this.selectionRing.setAlpha(0.78 + 0.22 * Math.sin(this.animTime * 7));
+    }
+
+    // Pulso de aura de tiro lejano [L] y anillo de receptor de pase
+    if (this.hasLongShotAura) {
+      const auraPulse = 0.55 + 0.45 * Math.sin(this.animTime * 6.5);
+      this.longShotAura.setAlpha(auraPulse);
+      this.longShotAura.setScale(0.96 + 0.08 * auraPulse);
+    }
+    if (this.isPassTarget) {
+      const pPulse = 0.65 + 0.35 * Math.sin(this.animTime * 9);
+      this.passTargetRing.setAlpha(pPulse);
+      this.passTargetRing.setScale(0.97 + 0.07 * pPulse);
+    }
+    if (this.isCarrier) {
+      this.carrierRing.setAlpha(0.65 + 0.35 * Math.cos(this.animTime * 6));
+    }
+
+    // Gota de sudor visible sobre el chibi cuando baja del 50 % de PE
+    const peRatio =
+      this.profile.stats.maxPe > 0 ? this.profile.stats.pe / this.profile.stats.maxPe : 1;
+    const isTired = this.role !== 'POR' && peRatio < 0.5;
+    this.fatigueIndicator.setVisible(isTired && !stunned);
+    if (isTired && !stunned) {
+      const dropPhase = (this.animTime * 3.2) % 1;
+      this.fatigueIndicator.y = dropPhase * 5;
+      this.fatigueIndicator.setAlpha(0.45 + 0.55 * (1 - dropPhase));
     }
 
     // Si está aturdido no puede moverse
@@ -399,9 +492,17 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       this.setPosition(clamped.x, clamped.y);
     }
 
-    // Actualizar animación direccional del sprite real de IE2 (o fallback procedural)
+    // Actualizar animación direccional del sprite real de IE2 + balanceo sutil de carrera
     if (this.chibiSprite) {
       this.playDirectionalAnim(moved, speedFactorForAnim);
+      if (moved) {
+        this.walkPhase += deltaSeconds * (12 + 6 * speedFactorForAnim);
+        this.spriteGroup.y = -Math.abs(Math.sin(this.walkPhase)) * 1.8;
+        this.spriteGroup.rotation = clamp(this.facingX * 0.065, -0.07, 0.07);
+      } else {
+        this.spriteGroup.y = Phaser.Math.Linear(this.spriteGroup.y, 0, Math.min(1, deltaSeconds * 16));
+        this.spriteGroup.rotation = Phaser.Math.Linear(this.spriteGroup.rotation, 0, Math.min(1, deltaSeconds * 16));
+      }
     } else if (this.leftFoot && this.rightFoot) {
       if (moved) {
         this.walkPhase += deltaSeconds * (10 + 7 * speedFactorForAnim);

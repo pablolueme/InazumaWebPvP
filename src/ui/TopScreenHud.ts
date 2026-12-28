@@ -6,9 +6,11 @@ import type { PvpPresetId } from '../data/romDatabase';
 
 export type CutsceneFrequencyMode = 'all' | 'shots_saves' | 'off';
 export type CutsceneBackgroundMode = 'stadium' | 'black';
+export type CutsceneSpeedMode = 1 | 1.5;
 
 const CUTSCENE_MODE_STORAGE_KEY = 'ie2_pvp_cutscene_mode_v1';
 const CUTSCENE_BG_STORAGE_KEY = 'ie2_pvp_cutscene_bg_v1';
+const CUTSCENE_SPEED_STORAGE_KEY = 'ie2_pvp_cutscene_speed_v1';
 
 export function loadCutsceneFrequencyMode(): CutsceneFrequencyMode {
   if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
@@ -57,6 +59,30 @@ export function saveCutsceneBackgroundMode(mode: CutsceneBackgroundMode): void {
   }
   try {
     window.localStorage.setItem(CUTSCENE_BG_STORAGE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCutsceneSpeedMode(): CutsceneSpeedMode {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 1;
+  }
+  try {
+    const raw = window.localStorage.getItem(CUTSCENE_SPEED_STORAGE_KEY);
+    if (raw === '1.5') return 1.5;
+  } catch {
+    // ignore
+  }
+  return 1;
+}
+
+export function saveCutsceneSpeedMode(speed: CutsceneSpeedMode): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(CUTSCENE_SPEED_STORAGE_KEY, String(speed));
   } catch {
     // ignore
   }
@@ -146,7 +172,10 @@ export class TopScreenHud {
   private readonly longShotBtn: HTMLButtonElement;
   private readonly benchBtn: HTMLButtonElement;
   private readonly cutsceneModeSelect: HTMLSelectElement;
+  private readonly cutsceneSpeedBtn: HTMLButtonElement;
   private readonly cutsceneBgToggleBtn: HTMLButtonElement;
+  private readonly tacticalSlowBtn: HTMLButtonElement | null;
+  private readonly radarCanvas: HTMLCanvasElement | null;
 
   private lastSelectedProfileId: string | null = null;
   private lastSelectedHasLongShot = false;
@@ -156,8 +185,12 @@ export class TopScreenHud {
   private longShotHandler: (() => void) | null = null;
   private benchOpenHandler: (() => void) | null = null;
   private cutsceneModeHandler: ((mode: CutsceneFrequencyMode) => void) | null = null;
+  private cutsceneSpeedHandler: ((speed: CutsceneSpeedMode) => void) | null = null;
   private cutsceneBgHandler: ((mode: CutsceneBackgroundMode) => void) | null = null;
+  private tacticalSlowHandler: (() => void) | null = null;
+  private radarClickHandler: ((normX: number, normY: number) => void) | null = null;
   private cutsceneBgMode: CutsceneBackgroundMode = 'stadium';
+  private cutsceneSpeedMode: CutsceneSpeedMode = 1;
   private evoToastTimer: number | null = null;
 
   constructor(
@@ -171,6 +204,7 @@ export class TopScreenHud {
     const initialHalf: MatchHalf = initialState.half ?? 1;
     const initialCutsceneMode: CutsceneFrequencyMode = loadCutsceneFrequencyMode();
     this.cutsceneBgMode = loadCutsceneBackgroundMode();
+    this.cutsceneSpeedMode = loadCutsceneSpeedMode();
 
     container.innerHTML = `
       <div class="hud-top-bar">
@@ -248,6 +282,15 @@ export class TopScreenHud {
           <button
             type="button"
             class="hud-cutscene-bg-btn"
+            data-role="cutscene-speed-toggle"
+            title="Velocidad de cinemáticas 3D (1× normal o 1.5× rápida)"
+          >
+            ⏩ ${this.cutsceneSpeedMode}×
+          </button>
+
+          <button
+            type="button"
+            class="hud-cutscene-bg-btn"
             data-role="cutscene-bg-toggle"
             title="Alternar fondo de cinemáticas 3D (Campo o Negro)"
           >
@@ -295,7 +338,7 @@ export class TopScreenHud {
       </div>
     `;
 
-    // Controles tácticos flotantes pegados al campo (lateral izquierdo = Tiro/T[L], esquina inferior derecha = Centrar cámara)
+    // Controles tácticos flotantes pegados al campo (lateral izquierdo = Tiro/T[L], inferior izquierda = Radar 11v11, inferior derecha = Táctica + Centrar cámara + atajos)
     const controlsHost = fieldControlsContainer ?? container;
     if (fieldControlsContainer) {
       fieldControlsContainer.innerHTML = `
@@ -308,7 +351,20 @@ export class TopScreenHud {
           🔥 T [L]
         </button>
 
+        <div class="field-radar-dock" data-role="radar-dock" title="Radar 11v11 — Haz clic para mover la cámara">
+          <canvas class="field-radar-canvas" data-role="radar-canvas" width="92" height="128"></canvas>
+          <span class="field-radar-label">RADAR 11v11</span>
+        </div>
+
         <div class="field-float-cam" data-role="field-cam-dock">
+          <button
+            type="button"
+            class="field-float-btn field-float-btn--tactic"
+            data-role="tactical-slow-btn"
+            title="Cámara lenta táctica (Tab / C o arrastrar ruta)"
+          >
+            ⏱ Táctica
+          </button>
           <span class="hud-cam-mode" data-role="cam-mode">Siguiendo</span>
           <button
             type="button"
@@ -316,8 +372,12 @@ export class TopScreenHud {
             data-role="center-cam-btn"
             title="Centrar cámara y seguir al balón (Espacio)"
           >
-            🎯 Centrar cámara
+            🎯 Centrar
           </button>
+        </div>
+
+        <div class="field-hotkey-hint" data-role="hotkey-hint">
+          1/2/3 Táctica · Tab/C Lenta · Q/E Jugador · P Cambios · Espacio Centrar
         </div>
       `;
     }
@@ -349,18 +409,55 @@ export class TopScreenHud {
       container,
       '[data-role="cutscene-mode-select"]',
     ) as HTMLSelectElement;
+    this.cutsceneSpeedBtn = this.requireElement(
+      container,
+      '[data-role="cutscene-speed-toggle"]',
+    ) as HTMLButtonElement;
     this.cutsceneBgToggleBtn = this.requireElement(
       container,
       '[data-role="cutscene-bg-toggle"]',
     ) as HTMLButtonElement;
+    this.tacticalSlowBtn = controlsHost.querySelector<HTMLButtonElement>('[data-role="tactical-slow-btn"]');
+    this.radarCanvas = controlsHost.querySelector<HTMLCanvasElement>('[data-role="radar-canvas"]');
 
-    // Evitar que clics sobre los botones flotantes se propaguen al canvas de Phaser
+    // Evitar que clics sobre los botones flotantes o radar se propaguen al canvas de Phaser
     const stopCanvasLeak = (ev: Event): void => {
       ev.stopPropagation();
     };
-    for (const el of [this.centerCamBtn, this.longShotBtn]) {
+    const leakTargets: (HTMLElement | null)[] = [
+      this.centerCamBtn,
+      this.longShotBtn,
+      this.tacticalSlowBtn,
+      this.radarCanvas,
+    ];
+    for (const el of leakTargets) {
+      if (!el) continue;
       el.addEventListener('pointerdown', stopCanvasLeak);
       el.addEventListener('mousedown', stopCanvasLeak);
+    }
+
+    if (this.radarCanvas) {
+      let radarDragging = false;
+      const emitRadar = (ev: PointerEvent): void => {
+        if (!this.radarCanvas) return;
+        const rect = this.radarCanvas.getBoundingClientRect();
+        const nx = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        const ny = Math.max(0, Math.min(1, (ev.clientY - rect.top) / Math.max(1, rect.height)));
+        this.radarClickHandler?.(nx, ny);
+      };
+      this.radarCanvas.addEventListener('pointerdown', (ev) => {
+        ev.stopPropagation();
+        radarDragging = true;
+        emitRadar(ev);
+      });
+      this.radarCanvas.addEventListener('pointermove', (ev) => {
+        if (!radarDragging) return;
+        ev.stopPropagation();
+        emitRadar(ev);
+      });
+      window.addEventListener('pointerup', () => {
+        radarDragging = false;
+      });
     }
 
     this.presetButtons = Array.from(
@@ -405,10 +502,20 @@ export class TopScreenHud {
       this.cutsceneModeHandler?.(mode);
     });
 
+    this.cutsceneSpeedBtn.addEventListener('click', () => {
+      const next: CutsceneSpeedMode = this.cutsceneSpeedMode === 1 ? 1.5 : 1;
+      this.setCutsceneSpeedMode(next);
+      this.cutsceneSpeedHandler?.(next);
+    });
+
     this.cutsceneBgToggleBtn.addEventListener('click', () => {
       const next: CutsceneBackgroundMode = this.cutsceneBgMode === 'stadium' ? 'black' : 'stadium';
       this.setCutsceneBgMode(next);
       this.cutsceneBgHandler?.(next);
+    });
+
+    this.tacticalSlowBtn?.addEventListener('click', () => {
+      this.tacticalSlowHandler?.();
     });
   }
 
@@ -416,13 +523,45 @@ export class TopScreenHud {
     this.cutsceneModeHandler = handler;
   }
 
+  public onCutsceneSpeedChange(handler: (speed: CutsceneSpeedMode) => void): void {
+    this.cutsceneSpeedHandler = handler;
+  }
+
   public onCutsceneBgChange(handler: (mode: CutsceneBackgroundMode) => void): void {
     this.cutsceneBgHandler = handler;
+  }
+
+  public onTacticalSlowToggle(handler: () => void): void {
+    this.tacticalSlowHandler = handler;
+  }
+
+  public onRadarClick(handler: (normX: number, normY: number) => void): void {
+    this.radarClickHandler = handler;
+  }
+
+  public getRadarCanvas(): HTMLCanvasElement | null {
+    return this.radarCanvas;
+  }
+
+  public setTacticalSlowActive(active: boolean, isAuto = false): void {
+    if (!this.tacticalSlowBtn) return;
+    this.tacticalSlowBtn.classList.toggle('is-active', active);
+    this.tacticalSlowBtn.textContent = active
+      ? isAuto
+        ? '⏱ Lenta (Ruta)'
+        : '⏱ Lenta ON'
+      : '⏱ Táctica';
   }
 
   public setCutsceneMode(mode: CutsceneFrequencyMode): void {
     this.cutsceneModeSelect.value = mode;
     saveCutsceneFrequencyMode(mode);
+  }
+
+  public setCutsceneSpeedMode(speed: CutsceneSpeedMode): void {
+    this.cutsceneSpeedMode = speed;
+    this.cutsceneSpeedBtn.textContent = `⏩ ${speed}×`;
+    saveCutsceneSpeedMode(speed);
   }
 
   public setCutsceneBgMode(mode: CutsceneBackgroundMode): void {

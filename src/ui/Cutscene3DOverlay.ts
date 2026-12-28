@@ -1,6 +1,6 @@
 import type * as ThreeNamespace from 'three';
-import { loadCutsceneBackgroundMode } from './TopScreenHud';
-import type { CutsceneBackgroundMode } from './TopScreenHud';
+import { loadCutsceneBackgroundMode, loadCutsceneSpeedMode } from './TopScreenHud';
+import type { CutsceneBackgroundMode, CutsceneSpeedMode } from './TopScreenHud';
 
 export type CutsceneBranch = 'main' | 'fail';
 
@@ -15,13 +15,16 @@ export interface CutscenePlayRequest {
   readonly actorIsGk?: boolean;
   readonly actorKit?: 'home' | 'away';
   readonly allyRomIds?: readonly number[];
+  readonly allyFaceIds?: readonly number[];
   readonly opponentRomId?: number;
   readonly opponentKit?: 'home' | 'away';
   readonly opponentAllyRomIds?: readonly number[];
   readonly elementLabel?: string;
+  readonly specialTag?: 'L' | 'B' | null;
   readonly effectVariant?: number;
   readonly branch?: CutsceneBranch;
   readonly backgroundMode?: CutsceneBackgroundMode;
+  readonly playbackSpeed?: CutsceneSpeedMode;
   readonly enableJuice?: boolean;
 }
 
@@ -249,6 +252,80 @@ function collectMaterialTextures(
       out.add(t);
     }
   }
+}
+
+const ELEMENT_THEME_MAP: Record<string, { css: string; label: string; glowHex: string }> = {
+  FUEGO: { css: 'cutscene3d-banner--fuego', label: 'FUEGO', glowHex: '#fb923c' },
+  AIRE: { css: 'cutscene3d-banner--aire', label: 'AIRE', glowHex: '#38bdf8' },
+  BOSQUE: { css: 'cutscene3d-banner--bosque', label: 'BOSQUE', glowHex: '#4ade80' },
+  MONTANA: { css: 'cutscene3d-banner--montana', label: 'MONTAÑA', glowHex: '#facc15' },
+};
+
+function createCrispSoccerBallTexture(THREE: typeof ThreeNamespace): ThreeNamespace.Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Base blanca cálida con leve sombreado pixel-art para el balón 3D
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1;
+    // Costuras y pentágonos clásicos limpios (tiling 2x2 para UV esféricas de ball0010)
+    const centers: Array<[number, number]> = [
+      [16, 16],
+      [48, 16],
+      [32, 32],
+      [16, 48],
+      [48, 48],
+      [0, 32],
+      [64, 32],
+    ];
+    for (const [cx, cy] of centers) {
+      ctx.fillStyle = '#1e293b';
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const a = (i * Math.PI * 2) / 5 - Math.PI / 2;
+        const px = cx + Math.cos(a) * 7.2;
+        const py = cy + Math.sin(a) * 7.2;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#475569';
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  tex.generateMipmaps = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createBallHaloTexture(THREE: typeof ThreeNamespace, colorHex: string): ThreeNamespace.Texture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(32, 32, 4, 32, 32, 30);
+    grad.addColorStop(0, '#ffffff');
+    grad.addColorStop(0.35, colorHex);
+    grad.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 interface StadiumEnvironmentHandle {
@@ -620,6 +697,7 @@ export class Cutscene3DOverlay {
     const masterTotal = Math.max(1, failBranch?.masterFrames ?? tracks.meta.masterFrames);
     const effectiveBranch: CutsceneBranch = failBranch ? 'fail' : 'main';
     const bgMode: CutsceneBackgroundMode = request.backgroundMode ?? loadCutsceneBackgroundMode();
+    const playbackSpeed: CutsceneSpeedMode = request.playbackSpeed ?? loadCutsceneSpeedMode();
     const enableJuice = request.enableJuice ?? true;
 
     if (this.isPlaying) {
@@ -633,6 +711,42 @@ export class Cutscene3DOverlay {
       request.actorIsGk,
     );
 
+    // Recopilar los retratos 64x64 de todos los participantes (1 en individuales, 2-3 en combinadas)
+    const actorCount = Math.max(1, tracks.meta.actorCount ?? 1);
+    const portraitFaceIds: number[] = [];
+    if (primaryParts.faceId !== null) {
+      portraitFaceIds.push(primaryParts.faceId);
+    }
+    if (actorCount > 1) {
+      const allyIds = request.allyRomIds ?? [];
+      const allyFaces = request.allyFaceIds ?? [];
+      for (let i = 0; i < actorCount - 1; i++) {
+        const fid =
+          allyFaces[i] ??
+          (allyIds[i] !== undefined
+            ? this.playersIndexCache?.players[String(allyIds[i])]?.[0]
+            : undefined);
+        if (typeof fid === 'number' && !portraitFaceIds.includes(fid)) {
+          portraitFaceIds.push(fid);
+        }
+      }
+    }
+
+    const elKey = (request.elementLabel ?? '').toUpperCase();
+    const elTheme = ELEMENT_THEME_MAP[elKey] ?? ELEMENT_THEME_MAP.FUEGO;
+    const tagBadgeHtml =
+      request.specialTag === 'L'
+        ? '<span class="cutscene3d-tag cutscene3d-tag--long">L</span>'
+        : request.specialTag === 'B'
+          ? '<span class="cutscene3d-tag cutscene3d-tag--block">B</span>'
+          : '';
+    const portraitsHtml = portraitFaceIds
+      .map(
+        (fid, idx) =>
+          `<img class="cutscene3d-portrait ${idx > 0 ? 'cutscene3d-portrait--ally' : ''}" src="/assets/ie2/faces/face_${fid}.png" alt="" width="48" height="48" />`,
+      )
+      .join('');
+
     const baseDir = `${CUTSCENE_BASE_URL}/${targetAnimId}`;
     this.isPlaying = true;
     this.container.hidden = false;
@@ -645,24 +759,38 @@ export class Cutscene3DOverlay {
         data-anim-id="${targetAnimId}"
         data-branch="${effectiveBranch}"
         data-bg-mode="${bgMode}"
+        data-speed="${playbackSpeed}"
         data-actor-rom-id="${request.actorRomId ?? ''}"
         data-actor-face-id="${primaryParts.faceId ?? ''}"
-        data-actor-count="${tracks.meta.actorCount ?? 1}"
+        data-actor-count="${actorCount}"
+        data-portrait-count="${portraitFaceIds.length}"
       >
         <div class="cutscene3d-canvas-wrap" data-role="cutscene-canvas-wrap"></div>
+        <div class="cutscene3d-vignette"></div>
         <div class="cutscene3d-flash" data-role="cutscene-flash"></div>
-        <div class="cutscene3d-banner">
-          <div class="cutscene3d-banner-kicker">${escapeHtml(request.actorName ?? 'SUPERTÉCNICA')}${request.elementLabel ? ` · ${escapeHtml(request.elementLabel)}` : ''}${escapeHtml(kickerSub)}</div>
-          <div class="cutscene3d-banner-title">⚡ ${escapeHtml(request.title)}</div>
+        <div class="cutscene3d-wipe is-enter" data-role="cutscene-wipe"></div>
+        <div class="cutscene3d-banner ${elTheme.css}" data-role="cutscene-banner">
+          ${portraitsHtml ? `<div class="cutscene3d-portraits">${portraitsHtml}</div>` : ''}
+          <div class="cutscene3d-banner-body">
+            <div class="cutscene3d-banner-kicker">
+              <span>${escapeHtml(request.actorName ?? 'SUPERTÉCNICA')}</span>
+              ${request.elementLabel ? `<span class="cutscene3d-el-pill">${escapeHtml(elTheme.label)}</span>` : ''}
+              ${tagBadgeHtml}
+              ${actorCount > 1 ? `<span class="cutscene3d-combo-pill">${actorCount}P</span>` : ''}
+              ${kickerSub ? `<span>${escapeHtml(kickerSub)}</span>` : ''}
+            </div>
+            <div class="cutscene3d-banner-title">⚡ ${escapeHtml(request.title)}</div>
+          </div>
         </div>
         <button type="button" class="cutscene3d-skip-btn" data-action="CUTSCENE_SKIP">
-          ⏭ Saltar (Espacio / Clic)
+          ⏭ Saltar (Espacio / Clic)${playbackSpeed > 1 ? ` · ${playbackSpeed}×` : ''}
         </button>
       </div>
     `;
 
     const canvasWrap = this.container.querySelector<HTMLElement>('[data-role="cutscene-canvas-wrap"]');
     const flashEl = this.container.querySelector<HTMLElement>('[data-role="cutscene-flash"]');
+    const wipeEl = this.container.querySelector<HTMLElement>('[data-role="cutscene-wipe"]');
     const skipBtn = this.container.querySelector<HTMLButtonElement>('[data-action="CUTSCENE_SKIP"]');
     const stageEl = this.container.querySelector<HTMLElement>('[data-role="cutscene-3d"]');
 
@@ -722,6 +850,15 @@ export class Cutscene3DOverlay {
               disposedSkeletons.add(sm.skeleton);
               sm.skeleton.dispose();
             }
+            const sprite = obj as ThreeNamespace.Sprite;
+            if (sprite.isSprite) {
+              if (sprite.geometry) allGeometriesToDispose.add(sprite.geometry);
+              if (sprite.material) {
+                collectMaterialTextures(sprite.material, allTexturesToDispose);
+                allMaterialsToDispose.add(sprite.material);
+              }
+              return;
+            }
             const mesh = obj as ThreeNamespace.Mesh;
             if (!mesh.isMesh) return;
             if (mesh.geometry) allGeometriesToDispose.add(mesh.geometry);
@@ -777,13 +914,19 @@ export class Cutscene3DOverlay {
       const startRender = async (): Promise<void> => {
         const width = Math.max(320, canvasWrap.clientWidth || 640);
         const height = Math.max(240, canvasWrap.clientHeight || 420);
+        const aspect = width / height;
+        // Encuadre fiel 4:3 -> 16:9: en Three.js camera.fov es vertical, por lo que mantener
+        // baseFov (con +1.5° de aire extra en panorámico) preserva el encuadre vertical de DS sin cortar cabezas
+        const baseFov = tracks.meta.defaultFovDeg ?? 40;
+        const computeFramedFov = (asp: number): number =>
+          asp > 1.55 ? Math.min(44, baseFov + 2.0) : baseFov;
 
         scene = new THREE.Scene();
         scene.background = new THREE.Color(bgMode === 'stadium' ? 0x071022 : 0x000000);
 
         const camera = new THREE.PerspectiveCamera(
-          tracks.meta.defaultFovDeg ?? 40,
-          width / height,
+          computeFramedFov(aspect),
+          aspect,
           0.5,
           2000,
         );
@@ -800,20 +943,22 @@ export class Cutscene3DOverlay {
             if (!renderer) return;
             const w = Math.max(320, canvasWrap.clientWidth);
             const h = Math.max(240, canvasWrap.clientHeight);
-            camera.aspect = w / h;
+            const asp = w / h;
+            camera.aspect = asp;
+            camera.fov = computeFramedFov(asp);
             camera.updateProjectionMatrix();
             renderer.setSize(w, h);
           });
           resizeObserver.observe(canvasWrap);
         }
 
-        // Iluminación equilibrada de estadio para contrastar piel/equipación sin quemar efectos
-        scene.add(new THREE.HemisphereLight(0xdbeafe, 0x164e2c, 1.55));
-        scene.add(new THREE.AmbientLight(0xffffff, 1.05));
-        const keyLight = new THREE.DirectionalLight(0xfff7e6, 1.25);
+        // Iluminación equilibrada de contraste: resalta al jugador sin lavar efectos de hielo/rayo/agua
+        scene.add(new THREE.HemisphereLight(0xdbeafe, 0x103820, 1.32));
+        scene.add(new THREE.AmbientLight(0xffffff, 0.88));
+        const keyLight = new THREE.DirectionalLight(0xfff7e6, 1.18);
         keyLight.position.set(42, 95, 65);
         scene.add(keyLight);
-        const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.72);
+        const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.65);
         rimLight.position.set(-45, 36, -55);
         scene.add(rimLight);
 
@@ -1048,12 +1193,48 @@ export class Cutscene3DOverlay {
           });
         }
 
-        // 2. Balón
+        // 2. Balón (textura nítida pixel-art + halo elemental sutil durante tiros)
         let ballMixer: ThreeNamespace.AnimationMixer | null = null;
         let ballRoot: ThreeNamespace.Group | null = null;
+        let ballHaloSprite: ThreeNamespace.Sprite | null = null;
+        let ballAnchorBone: ThreeNamespace.Object3D | null = null;
         if (ballGltf) {
           ballRoot = ballGltf.scene;
           prepareChar(ballRoot);
+          const crispBallTex = createCrispSoccerBallTexture(THREE);
+          allTexturesToDispose.add(crispBallTex);
+          ballRoot.traverse((obj) => {
+            const mesh = obj as ThreeNamespace.Mesh;
+            if (mesh.isMesh) {
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const mat of mats) {
+                const std = mat as ThreeNamespace.MeshStandardMaterial;
+                if (std && std.map) {
+                  collectMaterialTextures(std, allTexturesToDispose);
+                  std.map = crispBallTex;
+                  std.needsUpdate = true;
+                }
+              }
+            }
+            if ((obj as ThreeNamespace.Bone).isBone) {
+              ballAnchorBone = obj;
+            }
+          });
+          if (tracks.meta.type === 'TIRO') {
+            const haloTex = createBallHaloTexture(THREE, elTheme.glowHex);
+            allTexturesToDispose.add(haloTex);
+            const haloMat = new THREE.SpriteMaterial({
+              map: haloTex,
+              transparent: true,
+              opacity: 0.42,
+              blending: THREE.AdditiveBlending,
+              depthWrite: false,
+            });
+            ballHaloSprite = new THREE.Sprite(haloMat);
+            ballHaloSprite.scale.set(9.5, 9.5, 1);
+            ballHaloSprite.renderOrder = 15;
+            scene.add(ballHaloSprite);
+          }
           scene.add(ballRoot);
           ballMixer = new THREE.AnimationMixer(ballRoot);
           if (ballGltf.animations[0]) {
@@ -1202,13 +1383,19 @@ export class Cutscene3DOverlay {
         const tmpYAxis = new THREE.Vector3(0, 1, 0);
 
         const startTs = performance.now();
+        let exitTriggered = false;
 
         const tick = (now: number): void => {
           if (finished || !renderer || !scene) {
             return;
           }
 
-          const masterFloat = ((now - startTs) / 1000) * fps;
+          const masterFloat = ((now - startTs) / 1000) * fps * playbackSpeed;
+          if (!exitTriggered && masterFloat >= masterTotal - 2.6 && wipeEl) {
+            exitTriggered = true;
+            wipeEl.classList.remove('is-enter');
+            wipeEl.classList.add('is-exit');
+          }
           if (masterFloat >= masterTotal - 0.5) {
             finish();
             return;
@@ -1250,13 +1437,20 @@ export class Cutscene3DOverlay {
             }
           }
 
-          // 2. Balón
+          // 2. Balón + halo elemental en tiros
           if (ballMixer && ballRoot) {
             if (cut.ballRange) {
               ballRoot.visible = true;
               ballMixer.setTime(mapCutRange(cut.ballRange, offset) / fps);
+              if (ballHaloSprite && ballAnchorBone) {
+                ballRoot.updateMatrixWorld(true);
+                ballAnchorBone.getWorldPosition(tmpWorldPos);
+                ballHaloSprite.position.copy(tmpWorldPos);
+                ballHaloSprite.visible = true;
+              }
             } else {
               ballRoot.visible = false;
+              if (ballHaloSprite) ballHaloSprite.visible = false;
             }
           }
 
