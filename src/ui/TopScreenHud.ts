@@ -5,8 +5,10 @@ import type { MatchHalf, TeamTactic } from '../core/matchTypes';
 import type { PvpPresetId } from '../data/romDatabase';
 
 export type CutsceneFrequencyMode = 'all' | 'shots_saves' | 'off';
+export type CutsceneBackgroundMode = 'stadium' | 'black';
 
 const CUTSCENE_MODE_STORAGE_KEY = 'ie2_pvp_cutscene_mode_v1';
+const CUTSCENE_BG_STORAGE_KEY = 'ie2_pvp_cutscene_bg_v1';
 
 export function loadCutsceneFrequencyMode(): CutsceneFrequencyMode {
   if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
@@ -29,6 +31,32 @@ export function saveCutsceneFrequencyMode(mode: CutsceneFrequencyMode): void {
   }
   try {
     window.localStorage.setItem(CUTSCENE_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadCutsceneBackgroundMode(): CutsceneBackgroundMode {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 'stadium';
+  }
+  try {
+    const raw = window.localStorage.getItem(CUTSCENE_BG_STORAGE_KEY);
+    if (raw === 'stadium' || raw === 'black') {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'stadium';
+}
+
+export function saveCutsceneBackgroundMode(mode: CutsceneBackgroundMode): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(CUTSCENE_BG_STORAGE_KEY, mode);
   } catch {
     // ignore
   }
@@ -118,6 +146,7 @@ export class TopScreenHud {
   private readonly longShotBtn: HTMLButtonElement;
   private readonly benchBtn: HTMLButtonElement;
   private readonly cutsceneModeSelect: HTMLSelectElement;
+  private readonly cutsceneBgToggleBtn: HTMLButtonElement;
 
   private lastSelectedProfileId: string | null = null;
   private lastSelectedHasLongShot = false;
@@ -127,6 +156,8 @@ export class TopScreenHud {
   private longShotHandler: (() => void) | null = null;
   private benchOpenHandler: (() => void) | null = null;
   private cutsceneModeHandler: ((mode: CutsceneFrequencyMode) => void) | null = null;
+  private cutsceneBgHandler: ((mode: CutsceneBackgroundMode) => void) | null = null;
+  private cutsceneBgMode: CutsceneBackgroundMode = 'stadium';
   private evoToastTimer: number | null = null;
 
   constructor(
@@ -139,6 +170,7 @@ export class TopScreenHud {
     const initialTactic: TeamTactic = initialState.tactic ?? 'balanced';
     const initialHalf: MatchHalf = initialState.half ?? 1;
     const initialCutsceneMode: CutsceneFrequencyMode = loadCutsceneFrequencyMode();
+    this.cutsceneBgMode = loadCutsceneBackgroundMode();
 
     container.innerHTML = `
       <div class="hud-top-bar">
@@ -212,6 +244,15 @@ export class TopScreenHud {
             <option value="shots_saves" ${initialCutsceneMode === 'shots_saves' ? 'selected' : ''}>🎬 3D: Tiros/Par.</option>
             <option value="off" ${initialCutsceneMode === 'off' ? 'selected' : ''}>🎬 3D: Off</option>
           </select>
+
+          <button
+            type="button"
+            class="hud-cutscene-bg-btn"
+            data-role="cutscene-bg-toggle"
+            title="Alternar fondo de cinemáticas 3D (Campo o Negro)"
+          >
+            ${this.cutsceneBgMode === 'stadium' ? '🏟️ Campo' : '⬛ Negro'}
+          </button>
 
           <div class="hud-preset-controls">
             <div class="hud-preset-meta">
@@ -308,6 +349,10 @@ export class TopScreenHud {
       container,
       '[data-role="cutscene-mode-select"]',
     ) as HTMLSelectElement;
+    this.cutsceneBgToggleBtn = this.requireElement(
+      container,
+      '[data-role="cutscene-bg-toggle"]',
+    ) as HTMLButtonElement;
 
     // Evitar que clics sobre los botones flotantes se propaguen al canvas de Phaser
     const stopCanvasLeak = (ev: Event): void => {
@@ -359,15 +404,31 @@ export class TopScreenHud {
       saveCutsceneFrequencyMode(mode);
       this.cutsceneModeHandler?.(mode);
     });
+
+    this.cutsceneBgToggleBtn.addEventListener('click', () => {
+      const next: CutsceneBackgroundMode = this.cutsceneBgMode === 'stadium' ? 'black' : 'stadium';
+      this.setCutsceneBgMode(next);
+      this.cutsceneBgHandler?.(next);
+    });
   }
 
   public onCutsceneModeChange(handler: (mode: CutsceneFrequencyMode) => void): void {
     this.cutsceneModeHandler = handler;
   }
 
+  public onCutsceneBgChange(handler: (mode: CutsceneBackgroundMode) => void): void {
+    this.cutsceneBgHandler = handler;
+  }
+
   public setCutsceneMode(mode: CutsceneFrequencyMode): void {
     this.cutsceneModeSelect.value = mode;
     saveCutsceneFrequencyMode(mode);
+  }
+
+  public setCutsceneBgMode(mode: CutsceneBackgroundMode): void {
+    this.cutsceneBgMode = mode;
+    this.cutsceneBgToggleBtn.textContent = mode === 'stadium' ? '🏟️ Campo' : '⬛ Negro';
+    saveCutsceneBackgroundMode(mode);
   }
 
   public onPresetChange(handler: (presetId: PvpPresetId) => void): void {

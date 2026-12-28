@@ -301,39 +301,76 @@ def compose_chibi_frame(
     return out
 
 
+def build_body_sheet_frames(
+    body_spr: Dict[str, Any],
+    body_pal: Sequence[RGBA],
+) -> List[List[Tuple[Image.Image, bool]]]:
+    """Pre-renderiza los 48 frames de cuerpo (4 direcciones × [4 idle + 8 walk]) para reutilizarlos."""
+    rows: List[List[Tuple[Image.Image, bool]]] = []
+    for _dir_name, idle_anim_idx, walk_anim_idx in DIRECTION_ANIMS:
+        row: List[Tuple[Image.Image, bool]] = []
+        b_idle = body_spr["anims"][idle_anim_idx]
+        idle_flip = bool(b_idle["flags"] & 0x1000)
+        for col_idx in range(4):
+            b_cell = b_idle["steps"][col_idx % len(b_idle["steps"])][0]
+            row.append((render_sprite_cell(body_spr, b_cell, body_pal), idle_flip))
+        b_walk = body_spr["anims"][walk_anim_idx]
+        walk_flip = bool(b_walk["flags"] & 0x1000)
+        for step_idx in range(8):
+            b_cell = b_walk["steps"][step_idx % len(b_walk["steps"])][0]
+            row.append((render_sprite_cell(body_spr, b_cell, body_pal), walk_flip))
+        rows.append(row)
+    return rows
+
+
 def build_spritesheet(
     head_spr: Dict[str, Any],
     body_spr: Dict[str, Any],
     head_pal: Sequence[RGBA],
     body_pal: Sequence[RGBA],
+    pre_rendered_body: Optional[List[List[Tuple[Image.Image, bool]]]] = None,
 ) -> Image.Image:
     """Genera un spritesheet 384×128 (4 direcciones × [4 idle + 8 walk]) de 32×32 por frame."""
     sheet = Image.new("RGBA", (SHEET_COLS * FRAME_W, SHEET_ROWS * FRAME_H), (0, 0, 0, 0))
+    head_cell_cache: Dict[int, Image.Image] = {}
+
+    def get_head_img(cell_idx: int) -> Image.Image:
+        img = head_cell_cache.get(cell_idx)
+        if img is None:
+            img = render_sprite_cell(head_spr, cell_idx, head_pal)
+            head_cell_cache[cell_idx] = img
+        return img
 
     for row_idx, (_dir_name, idle_anim_idx, walk_anim_idx) in enumerate(DIRECTION_ANIMS):
-        # 4 frames de idle (cols 0..3)
         b_idle = body_spr["anims"][idle_anim_idx]
         h_idle = head_spr["anims"][idle_anim_idx]
         idle_flip = bool(b_idle["flags"] & 0x1000)
         for col_idx in range(4):
-            b_cell = b_idle["steps"][col_idx % len(b_idle["steps"])][0]
             h_cell = h_idle["steps"][col_idx % len(h_idle["steps"])][0]
-            frame = compose_chibi_frame(
-                head_spr, body_spr, h_cell, b_cell, head_pal, body_pal, hflip=idle_flip
-            )
-            sheet.alpha_composite(frame, (col_idx * FRAME_W, row_idx * FRAME_H))
+            if pre_rendered_body is not None:
+                out = pre_rendered_body[row_idx][col_idx][0].copy()
+            else:
+                b_cell = b_idle["steps"][col_idx % len(b_idle["steps"])][0]
+                out = render_sprite_cell(body_spr, b_cell, body_pal)
+            out.alpha_composite(get_head_img(h_cell))
+            if idle_flip:
+                out = ImageOps.mirror(out)
+            sheet.paste(out, (col_idx * FRAME_W, row_idx * FRAME_H))
 
-        # 8 frames de walk/run (cols 4..11)
         b_walk = body_spr["anims"][walk_anim_idx]
         h_walk = head_spr["anims"][walk_anim_idx]
         walk_flip = bool(b_walk["flags"] & 0x1000)
         for step_idx in range(8):
-            b_cell = b_walk["steps"][step_idx % len(b_walk["steps"])][0]
             h_cell = h_walk["steps"][step_idx % len(h_walk["steps"])][0]
-            frame = compose_chibi_frame(
-                head_spr, body_spr, h_cell, b_cell, head_pal, body_pal, hflip=walk_flip
-            )
-            sheet.alpha_composite(frame, ((4 + step_idx) * FRAME_W, row_idx * FRAME_H))
+            if pre_rendered_body is not None:
+                out = pre_rendered_body[row_idx][4 + step_idx][0].copy()
+            else:
+                b_cell = b_walk["steps"][step_idx % len(b_walk["steps"])][0]
+                out = render_sprite_cell(body_spr, b_cell, body_pal)
+            out.alpha_composite(get_head_img(h_cell))
+            if walk_flip:
+                out = ImageOps.mirror(out)
+            sheet.paste(out, ((4 + step_idx) * FRAME_W, row_idx * FRAME_H))
 
     return sheet
 
@@ -448,10 +485,12 @@ def run_extract_sprites(
         raise ValueError(f"No se encontró el cuerpo body_id={body_id} en pcb.pkb")
     body_spr = parse_sprite_pac(raw_body)
 
-    # Cachés en memoria para acelerar extracciones de muchos jugadores
+    # Cachés en memoria para acelerar extracciones de los 1 739 jugadores (deduplicando apariencia)
     head_cache: Dict[int, Dict[str, Any]] = {}
     hpal_cache: Dict[int, List[RGBA]] = {}
     bpal_cache: Dict[int, List[RGBA]] = {}
+    body_frames_cache: Dict[Tuple[int, int], List[List[Tuple[Image.Image, bool]]]] = {}
+    appearance_file_cache: Dict[Tuple[int, int, int, int], str] = {}
 
     manifest_path = out_sprites_dir / "animations.json"
     sprites_index: Dict[str, Any] = {}
@@ -464,6 +503,7 @@ def run_extract_sprites(
             pass
 
     extracted = 0
+    reused = 0
     missing = 0
     total_bytes = 0
 
@@ -509,15 +549,32 @@ def run_extract_sprites(
             bpal_cache[body_pal_id] = bgr555_to_rgba(raw_bpal, transparent_index_0=True)
         body_pal_base = bpal_cache[body_pal_id]
 
-        head_pal = apply_skin_tone(head_pal_base, skin_dat, skin_tone)
-        body_pal = apply_skin_tone(body_pal_base, skin_dat, skin_tone)
-
-        sheet_img = build_spritesheet(head_spr, body_spr, head_pal, body_pal)
-        file_name = f"sprite_{rom_id}_{kit}.png"
-        out_path = out_sprites_dir / file_name
-        sheet_img.save(out_path, format="PNG", optimize=True)
-        total_bytes += out_path.stat().st_size
-        extracted += 1
+        appearance_key = (head_sprite_id, resolved_hpal_id, skin_tone, body_pal_id)
+        if appearance_key in appearance_file_cache:
+            file_name = appearance_file_cache[appearance_key]
+            reused += 1
+        else:
+            file_name = f"spr_{head_sprite_id}_{resolved_hpal_id}_{skin_tone}_{body_pal_id}.png"
+            out_path = out_sprites_dir / file_name
+            if not out_path.exists():
+                bcache_key = (body_pal_id, skin_tone)
+                if bcache_key not in body_frames_cache:
+                    body_pal = apply_skin_tone(body_pal_base, skin_dat, skin_tone)
+                    body_frames_cache[bcache_key] = build_body_sheet_frames(body_spr, body_pal)
+                head_pal = apply_skin_tone(head_pal_base, skin_dat, skin_tone)
+                sheet_img = build_spritesheet(
+                    head_spr,
+                    body_spr,
+                    head_pal,
+                    body_pal_base,
+                    pre_rendered_body=body_frames_cache[bcache_key],
+                )
+                sheet_img.save(out_path, format="PNG")
+                extracted += 1
+            else:
+                reused += 1
+            total_bytes += out_path.stat().st_size
+            appearance_file_cache[appearance_key] = file_name
 
         sprite_key = f"{rom_id}_{kit}"
         sprites_index[sprite_key] = {
@@ -552,16 +609,17 @@ def run_extract_sprites(
         "sprites": dict(sorted(sprites_index.items())),
     }
     manifest_path.write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2),
+        json.dumps(manifest, ensure_ascii=False, separators=(",", ":")),
         encoding="utf-8",
     )
 
     print(
-        f"  [OK] {extracted} spritesheets 384x128 PNG pre-compuestos en {out_sprites_dir} "
-        f"({total_bytes / 1024:.1f} KB, faltantes: {missing}; total en animations.json: {len(sprites_index)})"
+        f"  [OK] {extracted} PNGs nuevos + {reused} reutilizados en {out_sprites_dir} "
+        f"({total_bytes / 1048576:.2f} MB, faltantes: {missing}; total en animations.json: {len(sprites_index)})"
     )
     return {
         "extracted": extracted,
+        "reused": reused,
         "missing": missing,
         "totalBytes": total_bytes,
         "manifestCount": len(sprites_index),

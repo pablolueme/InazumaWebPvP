@@ -2926,3 +2926,20 @@ body {
   border-color: #facc15;
   outline: none;
 }
+
+.hud-cutscene-bg-btn {
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(148, 163, 184, 0.45);
+  background: rgba(15, 23, 42, 0.92);
+  color: #e2e8f0;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.hud-cutscene-bg-btn:hover {
+  border-color: #38bdf8;
+  color: #f8fafc;
+}

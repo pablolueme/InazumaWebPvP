@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>IE2 3D Gallery — 239+ Supertécnicas × 1 739 Jugadores</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        background: #070d1a;
+        color: #f8fafc;
+        height: 100vh;
+        display: grid;
+        grid-template-columns: 360px 1fr;
+        overflow: hidden;
+      }
+      .sidebar {
+        background: #0f172a;
+        border-right: 1px solid rgba(148, 163, 184, 0.25);
+        padding: 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        overflow-y: auto;
+      }
+      h1 {
+        margin: 0;
+        font-size: 16px;
+        color: #facc15;
+      }
+      .sub {
+        font-size: 12px;
+        color: #94a3b8;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #cbd5e1;
+      }
+      input, select, button {
+        font: inherit;
+        border-radius: 6px;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: #020617;
+        color: #f8fafc;
+        padding: 7px 9px;
+        font-size: 12px;
+      }
+      .row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+      .player-preview {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px;
+        border-radius: 8px;
+        background: rgba(30, 41, 59, 0.7);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+      }
+      .player-preview img {
+        width: 56px;
+        height: 56px;
+        image-rendering: pixelated;
+        border-radius: 6px;
+        background: #020617;
+      }
+      .btn-play {
+        background: linear-gradient(180deg, #facc15, #ea580c);
+        color: #0f172a;
+        font-weight: 900;
+        border: none;
+        padding: 10px;
+        cursor: pointer;
+      }
+      .btn-stop {
+        background: #1e293b;
+        color: #f8fafc;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      .stage-wrap {
+        position: relative;
+        background: #000;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      #cutscene-host {
+        position: absolute;
+        inset: 0;
+      }
+      .cutscene3d-stage {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+      .cutscene3d-canvas-wrap {
+        width: 100%;
+        height: 100%;
+      }
+      .cutscene3d-banner {
+        position: absolute;
+        top: 16px;
+        left: 16px;
+        padding: 8px 14px;
+        border-radius: 8px;
+        background: rgba(9, 15, 29, 0.85);
+        border: 1px solid #facc15;
+      }
+      .cutscene3d-banner-kicker {
+        font-size: 11px;
+        font-weight: 700;
+        color: #fde68a;
+        text-transform: uppercase;
+      }
+      .cutscene3d-banner-title {
+        font-size: 17px;
+        font-weight: 900;
+        color: #fff;
+      }
+      .cutscene3d-skip-btn {
+        position: absolute;
+        right: 16px;
+        bottom: 16px;
+        padding: 8px 14px;
+        border-radius: 8px;
+        background: rgba(15, 23, 42, 0.85);
+        color: #f8fafc;
+        border: 1px solid #94a3b8;
+        cursor: pointer;
+      }
+      .hint-box {
+        font-size: 11px;
+        color: #94a3b8;
+        padding: 8px;
+        border-radius: 8px;
+        background: rgba(2, 6, 23, 0.65);
+        line-height: 1.4;
+      }
+    </style>
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div>
+        <h1>⚡ Galería 3D Inazuma Eleven 2</h1>
+        <div class="sub" id="stats-summary">Cargando catálogo...</div>
+      </div>
+
+      <label>
+        Filtrar supertécnica
+        <div class="row">
+          <input id="tech-search" type="search" placeholder="Buscar técnica..." />
+          <select id="tech-type">
+            <option value="ALL">Todos</option>
+            <option value="TIRO">TIRO</option>
+            <option value="PARADA">PARADA</option>
+            <option value="BLOQUEO">BLOQUEO</option>
+            <option value="REGATE">REGATE</option>
+          </select>
+        </div>
+      </label>
+
+      <label>
+        <div>Supertécnica (<span id="tech-count">0</span>)</div>
+        <select id="tech-select" size="6"></select>
+      </label>
+
+      <label>
+        Buscar jugador principal (1 739 disponibles)
+        <input id="player-search" type="search" placeholder="Ej. Nathan Jones, Max, Shawn, Gus..." />
+      </label>
+
+      <label>
+        <div>Jugador principal (<span id="player-count">0</span>)</div>
+        <select id="player-select" size="5"></select>
+      </label>
+
+      <div class="player-preview" id="player-preview"></div>
+
+      <div class="row">
+        <label>
+          Compañero 2 (dobles/triples)
+          <select id="ally2-select"></select>
+        </label>
+        <label>
+          Compañero 3 (triples)
+          <select id="ally3-select"></select>
+        </label>
+      </div>
+
+      <div class="row">
+        <label>
+          Equipación
+          <select id="kit-select">
+            <option value="home">Local (Raimon)</option>
+            <option value="away">Visitante (Rival)</option>
+          </select>
+        </label>
+        <label>
+          Rama POR
+          <select id="branch-select">
+            <option value="main">Principal / Parada</option>
+            <option value="fail">Ruptura / Gol (fail)</option>
+          </select>
+        </label>
+      </div>
+
+      <label>
+        Fondo 3D
+        <select id="bg-select">
+          <option value="stadium">🏟️ Estadio / Campo 3D</option>
+          <option value="black">⬛ Fondo Negro</option>
+        </select>
+      </label>
+
+      <div class="row">
+        <button id="play-btn" class="btn-play" type="button">▶ Reproducir 3D</button>
+        <button id="stop-btn" class="btn-stop" type="button">⏹ Detener</button>
+      </div>
+
+      <div class="hint-box" id="tech-meta">
+        Abre esta página vía Vite dev server: <code>http://localhost:5173/tools/ie2-3d-poc/gallery.html</code>
+      </div>
+    </aside>
+
+    <main class="stage-wrap">
+      <div class="sub">Pulsa «▶ Reproducir 3D» para inspeccionar cualquier técnica y jugador</div>
+      <div id="cutscene-host" hidden></div>
+    </main>
+
+    <script type="module">
+      import { Cutscene3DOverlay } from '/src/ui/Cutscene3DOverlay.ts';
+
+      const host = document.getElementById('cutscene-host');
+      const overlay = new Cutscene3DOverlay(host);
+
+      const techSearch = document.getElementById('tech-search');
+      const techType = document.getElementById('tech-type');
+      const techSelect = document.getElementById('tech-select');
+      const techCount = document.getElementById('tech-count');
+      const techMeta = document.getElementById('tech-meta');
+
+      const playerSearch = document.getElementById('player-search');
+      const playerSelect = document.getElementById('player-select');
+      const playerCount = document.getElementById('player-count');
+      const playerPreview = document.getElementById('player-preview');
+      const ally2Select = document.getElementById('ally2-select');
+      const ally3Select = document.getElementById('ally3-select');
+
+      const kitSelect = document.getElementById('kit-select');
+      const branchSelect = document.getElementById('branch-select');
+      const bgSelect = document.getElementById('bg-select');
+      const statsSummary = document.getElementById('stats-summary');
+
+      const [manifest, playersPayload, hissatsuPayload] = await Promise.all([
+        overlay.loadManifest(),
+        fetch('/data/players.json').then((r) => r.json()),
+        fetch('/data/hissatsu.json').then((r) => r.json()),
+      ]);
+      await overlay.loadPlayers3DIndex();
+
+      const cutscenes = Object.values(manifest?.cutscenes ?? {}).sort((a, b) =>
+        a.name.localeCompare(b.name, 'es'),
+      );
+      const players = playersPayload.players ?? [];
+      const playersById = new Map(players.map((p) => [p.romId, p]));
+      const hissatsuByAnim = new Map(
+        (hissatsuPayload.hissatsu ?? [])
+          .filter((h) => h.animBaseId)
+          .map((h) => [h.animBaseId, h]),
+      );
+
+      statsSummary.textContent = `${cutscenes.length} cinemáticas 3D · ${players.length} jugadores modulares`;
+
+      // Rellenar selectores de compañeros rápidos
+      const quickPartners = [10, 11, 1514, 157, 29, 30, 1382, 3, 2, 1567, 1, 36, 9, 24]
+        .map((id) => playersById.get(id))
+        .filter(Boolean);
+      for (const sel of [ally2Select, ally3Select]) {
+        sel.innerHTML = quickPartners
+          .map((p) => `<option value="${p.romId}">${p.name} (${p.role})</option>`)
+          .join('');
+      }
+      ally2Select.value = '11';
+      ally3Select.value = '1514';
+
+      function renderTechList() {
+        const q = techSearch.value.trim().toLowerCase();
+        const tp = techType.value;
+        const list = cutscenes.filter((c) => {
+          if (tp !== 'ALL' && c.type !== tp) return false;
+          if (q && !c.name.toLowerCase().includes(q) && !String(c.animBaseId).includes(q)) return false;
+          return true;
+        });
+        techCount.textContent = String(list.length);
+        techSelect.innerHTML = list
+          .map((c) => {
+            const tags = [
+              c.type,
+              c.actorCount > 1 ? `${c.actorCount}P` : '',
+              c.hasKeeperFail ? 'FAIL' : '',
+            ]
+              .filter(Boolean)
+              .join('·');
+            return `<option value="${c.animBaseId}">${c.name} [${tags}] (${c.animBaseId})</option>`;
+          })
+          .join('');
+        if (list.length > 0 && !techSelect.value) {
+          techSelect.value = String(list[0].animBaseId);
+        }
+        updateTechMeta();
+      }
+
+      function updateTechMeta() {
+        const aid = Number(techSelect.value);
+        const entry = manifest?.cutscenes?.[String(aid)];
+        if (!entry) return;
+        branchSelect.disabled = !entry.hasKeeperFail;
+        if (!entry.hasKeeperFail) branchSelect.value = 'main';
+        techMeta.innerHTML = `
+          <strong>${entry.name}</strong> (animBaseId: <code>${entry.animBaseId}</code>)<br/>
+          Tipo: ${entry.type} · ${entry.masterFrames} frames @ ${entry.fps} fps ·
+          Actores: ${entry.actorCount ?? 1} · Capas efecto: ${entry.effectCount} ·
+          Rama ruptura POR: ${entry.hasKeeperFail ? '✅ Sí' : 'No'}
+        `;
+      }
+
+      function renderPlayerList() {
+        const q = playerSearch.value.trim().toLowerCase();
+        const list = players
+          .filter((p) => !q || p.name.toLowerCase().includes(q) || String(p.romId) === q)
+          .slice(0, 200);
+        playerCount.textContent = String(list.length);
+        playerSelect.innerHTML = list
+          .map((p) => `<option value="${p.romId}">#${p.romId} ${p.name} (${p.role})</option>`)
+          .join('');
+        if (list.length > 0 && !playerSelect.value) {
+          playerSelect.value = String(list[0].romId);
+        }
+        updatePlayerPreview();
+      }
+
+      function updatePlayerPreview() {
+        const p = playersById.get(Number(playerSelect.value));
+        if (!p) return;
+        playerPreview.innerHTML = `
+          <img src="/assets/ie2/faces/face_${p.assets.faceId}.png" alt="${p.name}" />
+          <div>
+            <strong>${p.name}</strong><br/>
+            <span class="sub">romId: ${p.romId} · faceId: ${p.assets.faceId} · ${p.role} · ${p.element}</span>
+          </div>
+        `;
+      }
+
+      async function playSelected() {
+        const aid = Number(techSelect.value);
+        const entry = manifest?.cutscenes?.[String(aid)];
+        const p = playersById.get(Number(playerSelect.value));
+        if (!entry || !p) return;
+        const romTech = hissatsuByAnim.get(aid);
+        await overlay.play({
+          animBaseId: aid,
+          hissatsuRomId: romTech?.romId,
+          title: entry.name,
+          subtitle: branchSelect.value === 'fail' ? '¡RUPTURA!' : undefined,
+          actorName: p.name,
+          actorRomId: p.romId,
+          actorFaceId: p.assets.faceId,
+          actorIsGk: p.role === 'POR',
+          actorKit: kitSelect.value,
+          allyRomIds: [Number(ally2Select.value), Number(ally3Select.value)],
+          opponentRomId: 1514,
+          opponentKit: kitSelect.value === 'home' ? 'away' : 'home',
+          elementLabel: romTech?.element ?? '',
+          branch: branchSelect.value,
+          backgroundMode: bgSelect.value,
+        });
+      }
+
+      techSearch.addEventListener('input', renderTechList);
+      techType.addEventListener('change', renderTechList);
+      techSelect.addEventListener('change', updateTechMeta);
+      playerSearch.addEventListener('input', renderPlayerList);
+      playerSelect.addEventListener('change', updatePlayerPreview);
+      document.getElementById('play-btn').addEventListener('click', () => void playSelected());
+      document.getElementById('stop-btn').addEventListener('click', () => overlay.skipCurrent());
+
+      renderTechList();
+      renderPlayerList();
+      // Exponer en window para pruebas automatizadas
+      window.__gallery = { overlay, playSelected, playersById, manifest };
+    </script>
+  </body>
+</html>

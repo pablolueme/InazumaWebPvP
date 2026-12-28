@@ -617,6 +617,21 @@ def _discover_actor_slots(pcm_cuts: List[Dict[str, Any]], h_type: str) -> List[D
     if not active_roles:
         active_roles = list(max_span_by_role.keys())
 
+    # Caso especial: cortes con nombre personalizado sin prefijo numérico (ej. Trampolín relámpago: w00_jmp1_s0)
+    if not active_roles:
+        custom_roles = set()
+        for c in pcm_cuts:
+            name = c["name"]
+            if "_" in name:
+                tail = name.rsplit("_", 1)[1]
+                if tail.startswith("s") or tail.startswith("b"):
+                    custom_roles.add(tail)
+        if custom_roles:
+            return [
+                {"slot": r, "side": "ally", "roleIndex": idx}
+                for idx, r in enumerate(sorted(custom_roles))
+            ]
+
     # En PARADA y BLOQUEO el lanzador/aliados son `df_*` y el rival `at_*`;
     # en TIRO y REGATE el lanzador/aliados son `at_*` y el rival `df_*`.
     ally_prefix = "df_" if h_type in ("PARADA", "BLOQUEO") else "at_"
@@ -662,9 +677,11 @@ def _build_timeline_for_cuts(
     opp_slot = next((a["slot"] for a in actors_spec if a["side"] == "opponent" and a["roleIndex"] == 0), None)
 
     for idx, c_cut in enumerate(cmr_branch_cuts):
-        parts = c_cut["name"].split("_")
-        cut_num = parts[0]
-        branch_suf = parts[2] if len(parts) >= 3 else None
+        raw_cut_name: str = c_cut["name"]
+        parts = raw_cut_name.split("_")
+        is_numeric_cut = parts[0].isdigit()
+        cut_num = parts[0] if is_numeric_cut else raw_cut_name
+        branch_suf = parts[2] if (is_numeric_cut and len(parts) >= 3) else None
 
         cam_start = int(round(c_cut["startFrame"]))
         cam_end = int(round(c_cut["endFrame"]))
@@ -673,12 +690,14 @@ def _build_timeline_for_cuts(
         actor_ranges: Dict[str, List[int]] = {}
         for a in actors_spec:
             slot = a["slot"]
-            ac = _find_role_cut(pcm_cuts, cut_num, (slot,), branch_suffix=branch_suf)
+            if is_numeric_cut:
+                ac = _find_role_cut(pcm_cuts, cut_num, (slot,), branch_suffix=branch_suf)
+            else:
+                target_name = f"{raw_cut_name}_{slot}"
+                ac = next((c for c in pcm_cuts if c["name"] == target_name), None)
             if ac is not None:
                 s_f = int(round(ac["startFrame"]))
                 e_f = int(round(ac["endFrame"]))
-                # Si es un corte dummy de 1 frame (ej. 11..12) cuando el corte de cámara dura > 4 frames,
-                # todavía exponemos el rango para mantener pose (o ocultar si el actor es secundario inactivo)
                 actor_ranges[slot] = [s_f, e_f]
 
         # Retrocompatibilidad: actorRange / opponentRange
@@ -687,10 +706,18 @@ def _build_timeline_for_cuts(
             primary_range = [cam_start, cam_end]
         opponent_range = actor_ranges.get(opp_slot) if opp_slot else None
 
-        b_cut = _find_role_cut(bal_cuts, cut_num, ("bl", "bl_0"), branch_suffix=branch_suf) if has_ball else None
+        if is_numeric_cut:
+            b_cut = _find_role_cut(bal_cuts, cut_num, ("bl", "bl_0"), branch_suffix=branch_suf) if has_ball else None
+        else:
+            b_cut = next((c for c in bal_cuts if c["name"] == raw_cut_name or c["name"] == f"{raw_cut_name}_bl"), None) if has_ball else None
+
         eff_ranges: List[Optional[List[int]]] = []
         for em in effects_meta:
-            ec = _find_role_cut(em["cuts"], cut_num, ("ef",), branch_suffix=branch_suf)
+            if is_numeric_cut:
+                # Algunos efectos (100010, 101000) nombran sus cortes `00_cm` en vez de `00_ef`
+                ec = _find_role_cut(em["cuts"], cut_num, ("ef", "cm"), branch_suffix=branch_suf)
+            else:
+                ec = next((c for c in em["cuts"] if c["name"] == raw_cut_name), None)
             if ec is not None:
                 eff_ranges.append([int(round(ec["startFrame"])), int(round(ec["endFrame"]))])
             else:

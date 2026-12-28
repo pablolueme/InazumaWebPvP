@@ -381,9 +381,9 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       }
     }
 
-    // Desgaste progresivo de PE al correr (mitigado realmente por la stat Aguante)
+    // Desgaste progresivo de PE al correr (~35% más suave, mitigado realmente por la stat Aguante)
     if (moved && this.role !== 'POR' && this.profile.stats.pe > 0) {
-      const baseDrainPerSec = movedOnManualPath ? 1.8 : 0.45;
+      const baseDrainPerSec = movedOnManualPath ? 1.15 : 0.28;
       const aguanteMitigation = clamp(1.18 - this.profile.stats.aguante * 0.0045, 0.55, 1.15);
       this.peDrainAccumulator += baseDrainPerSec * aguanteMitigation * deltaSeconds;
       if (this.peDrainAccumulator >= 1) {

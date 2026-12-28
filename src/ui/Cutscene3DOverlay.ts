@@ -1,4 +1,6 @@
 import type * as ThreeNamespace from 'three';
+import { loadCutsceneBackgroundMode } from './TopScreenHud';
+import type { CutsceneBackgroundMode } from './TopScreenHud';
 
 export type CutsceneBranch = 'main' | 'fail';
 
@@ -9,6 +11,8 @@ export interface CutscenePlayRequest {
   readonly subtitle?: string;
   readonly actorName?: string;
   readonly actorRomId?: number;
+  readonly actorFaceId?: number;
+  readonly actorIsGk?: boolean;
   readonly actorKit?: 'home' | 'away';
   readonly allyRomIds?: readonly number[];
   readonly opponentRomId?: number;
@@ -17,6 +21,7 @@ export interface CutscenePlayRequest {
   readonly elementLabel?: string;
   readonly effectVariant?: number;
   readonly branch?: CutsceneBranch;
+  readonly backgroundMode?: CutsceneBackgroundMode;
 }
 
 export interface CutsceneManifestEntry {
@@ -40,7 +45,13 @@ interface CutsceneManifestJson {
   readonly romIdOverrides?: Readonly<
     Record<string, { readonly animBaseId: number; readonly effectVariant?: number }>
   >;
-  readonly models3d: readonly string[];
+  readonly models3d?: readonly string[];
+}
+
+interface Players3DIndexJson {
+  readonly bodies: Readonly<Record<string, string>>;
+  /** romId -> [faceId, isGk(0|1)] */
+  readonly players: Readonly<Record<string, readonly [number, number]>>;
 }
 
 interface ActorSlotSpec {
@@ -147,6 +158,7 @@ const CUTSCENE_BASE_URL = '/assets/ie2/cutscenes';
 const MODELS3D_BASE_URL = '/assets/ie2/models3d';
 
 let manifestPromise: Promise<CutsceneManifestJson | null> | null = null;
+let players3dIndexPromise: Promise<Players3DIndexJson | null> | null = null;
 const tracksCache = new Map<number, CutsceneTracksJson | null>();
 
 function escapeHtml(text: string): string {
@@ -188,16 +200,187 @@ function mapSideMode(
   return THREE.DoubleSide;
 }
 
+interface StadiumEnvironmentHandle {
+  readonly group: ThreeNamespace.Group;
+  readonly groundMesh: ThreeNamespace.Mesh;
+  readonly textures: ThreeNamespace.Texture[];
+}
+
+/**
+ * Construye un entorno de estadio/campo ligero y con estética pixel-art DS para las cinemáticas 3D:
+ *  - Césped con franjas verdes y líneas blancas en `y = -0.15` con `FrontSide` (nunca tapa cámaras bajo el suelo).
+ *  - Portería sutil al fondo, vallas perimetrales neutras y cielo nocturno/atardecer degradado con niebla suave.
+ */
+function buildStadiumEnvironment(
+  THREE: typeof ThreeNamespace,
+  hasFullSpaceBackdrop: boolean,
+): StadiumEnvironmentHandle {
+  const group = new THREE.Group();
+  const textures: ThreeNamespace.Texture[] = [];
+
+  // 1. Cielo degradado nocturno/estadio en esfera BackSide
+  const skyCanvas = document.createElement('canvas');
+  skyCanvas.width = 4;
+  skyCanvas.height = 128;
+  const skyCtx = skyCanvas.getContext('2d');
+  if (skyCtx) {
+    const grad = skyCtx.createLinearGradient(0, 0, 0, 128);
+    grad.addColorStop(0.0, '#040814');
+    grad.addColorStop(0.38, '#0b1836');
+    grad.addColorStop(0.56, '#173059');
+    grad.addColorStop(0.64, '#1e3a5f');
+    grad.addColorStop(0.74, '#0c1d22');
+    grad.addColorStop(1.0, '#050c12');
+    skyCtx.fillStyle = grad;
+    skyCtx.fillRect(0, 0, 4, 128);
+  }
+  const skyTex = new THREE.CanvasTexture(skyCanvas);
+  skyTex.colorSpace = THREE.SRGBColorSpace;
+  skyTex.needsUpdate = true;
+  textures.push(skyTex);
+
+  const skyGeo = new THREE.SphereGeometry(860, 20, 14);
+  const skyMat = new THREE.MeshBasicMaterial({
+    map: skyTex,
+    side: THREE.BackSide,
+    depthWrite: false,
+    fog: false,
+  });
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.renderOrder = -20;
+  group.add(skyMesh);
+
+  // 2. Textura pixel-art del césped con franjas alternas y líneas blancas
+  const turfCanvas = document.createElement('canvas');
+  turfCanvas.width = 256;
+  turfCanvas.height = 256;
+  const ctx = turfCanvas.getContext('2d');
+  if (ctx) {
+    const stripes = 16;
+    const stripeH = turfCanvas.height / stripes;
+    for (let i = 0; i < stripes; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#1d5e29' : '#246f31';
+      ctx.fillRect(0, i * stripeH, turfCanvas.width, stripeH);
+    }
+    // Textura sutil de briznas estilo DS
+    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    for (let y = 0; y < 256; y += 8) {
+      for (let x = (y % 16) / 2; x < 256; x += 16) {
+        ctx.fillRect(x, y, 4, 2);
+      }
+    }
+    // Líneas blancas del campo
+    ctx.strokeStyle = 'rgba(241,245,249,0.78)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(16, 16, 224, 224);
+    // Línea de mediocampo y círculo central
+    ctx.beginPath();
+    ctx.moveTo(16, 128);
+    ctx.lineTo(240, 128);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(128, 128, 28, 0, Math.PI * 2);
+    ctx.stroke();
+    // Áreas superior e inferior
+    ctx.strokeRect(72, 16, 112, 36);
+    ctx.strokeRect(72, 204, 112, 36);
+  }
+  const turfTex = new THREE.CanvasTexture(turfCanvas);
+  turfTex.magFilter = THREE.NearestFilter;
+  turfTex.minFilter = THREE.NearestFilter;
+  turfTex.generateMipmaps = false;
+  turfTex.colorSpace = THREE.SRGBColorSpace;
+  turfTex.needsUpdate = true;
+  textures.push(turfTex);
+
+  const groundGeo = new THREE.PlaneGeometry(520, 740);
+  const groundMat = new THREE.MeshBasicMaterial({
+    map: turfTex,
+    side: THREE.FrontSide, // Nunca bloquea cámaras que bajen de y = 0
+  });
+  const groundMesh = new THREE.Mesh(groundGeo, groundMat);
+  groundMesh.rotation.x = -Math.PI / 2;
+  groundMesh.position.set(0, -0.18, 0);
+  groundMesh.renderOrder = -10;
+  groundMesh.visible = !hasFullSpaceBackdrop;
+  group.add(groundMesh);
+
+  // 3. Porterías sutiles al fondo (z = ±320) y vallas de estadio neutras
+  if (!hasFullSpaceBackdrop) {
+    const postMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+    const netMat = new THREE.MeshBasicMaterial({
+      color: 0xcbd5e1,
+      transparent: true,
+      opacity: 0.24,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const buildGoal = (zPos: number, dir: number): void => {
+      const g = new THREE.Group();
+      const postGeo = new THREE.BoxGeometry(2.2, 36, 2.2);
+      const crossGeo = new THREE.BoxGeometry(102, 2.2, 2.2);
+      const leftPost = new THREE.Mesh(postGeo, postMat);
+      leftPost.position.set(-50, 18, 0);
+      const rightPost = new THREE.Mesh(postGeo, postMat);
+      rightPost.position.set(50, 18, 0);
+      const crossbar = new THREE.Mesh(crossGeo, postMat);
+      crossbar.position.set(0, 36, 0);
+      const backNet = new THREE.Mesh(new THREE.PlaneGeometry(100, 36), netMat);
+      backNet.position.set(0, 18, dir * 18);
+      g.add(leftPost, rightPost, crossbar, backNet);
+      g.position.set(0, -0.15, zPos);
+      group.add(g);
+    };
+    buildGoal(-325, -1);
+    buildGoal(325, 1);
+
+    // Gradas / vallas perimetrales oscuras para dar profundidad de estadio sin distraer
+    const boardMat = new THREE.MeshBasicMaterial({ color: 0x0f1f36, side: THREE.FrontSide });
+    const standsBack = new THREE.Mesh(new THREE.BoxGeometry(620, 48, 12), boardMat);
+    standsBack.position.set(0, 22, -410);
+    const standsFront = new THREE.Mesh(new THREE.BoxGeometry(620, 48, 12), boardMat);
+    standsFront.position.set(0, 22, 410);
+    const standsLeft = new THREE.Mesh(new THREE.BoxGeometry(12, 48, 820), boardMat);
+    standsLeft.position.set(-310, 22, 0);
+    const standsRight = new THREE.Mesh(new THREE.BoxGeometry(12, 48, 820), boardMat);
+    standsRight.position.set(310, 22, 0);
+    group.add(standsBack, standsFront, standsLeft, standsRight);
+
+    // 4 focos de estadio altos (brillo discreto en el horizonte nocturno)
+    const lampMat = new THREE.MeshBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.65,
+      fog: false,
+    });
+    const lampGeo = new THREE.BoxGeometry(28, 10, 4);
+    for (const [lx, lz] of [
+      [-260, -395],
+      [260, -395],
+      [-260, 395],
+      [260, 395],
+    ]) {
+      const lamp = new THREE.Mesh(lampGeo, lampMat);
+      lamp.position.set(lx, 175, lz);
+      lamp.lookAt(0, 0, 0);
+      group.add(lamp);
+    }
+  }
+
+  return { group, groundMesh, textures };
+}
+
 export class Cutscene3DOverlay {
   private readonly container: HTMLElement;
   private isPlaying = false;
   private activeStopper: (() => void) | null = null;
-  private models3dSet: Set<string> | null = null;
   private manifestCache: CutsceneManifestJson | null = null;
+  private playersIndexCache: Players3DIndexJson | null = null;
 
   constructor(container: HTMLElement) {
     this.container = container;
     void this.loadManifest();
+    void this.loadPlayers3DIndex();
   }
 
   public isActive(): boolean {
@@ -208,9 +391,6 @@ export class Cutscene3DOverlay {
     if (manifestPromise !== null) {
       const m = await manifestPromise;
       this.manifestCache = m;
-      if (m && !this.models3dSet) {
-        this.models3dSet = new Set(m.models3d ?? []);
-      }
       return m;
     }
     manifestPromise = (async () => {
@@ -221,13 +401,34 @@ export class Cutscene3DOverlay {
         }
         const parsed = (await res.json()) as CutsceneManifestJson;
         this.manifestCache = parsed;
-        this.models3dSet = new Set(parsed.models3d ?? []);
         return parsed;
       } catch {
         return null;
       }
     })();
     return manifestPromise;
+  }
+
+  public async loadPlayers3DIndex(): Promise<Players3DIndexJson | null> {
+    if (players3dIndexPromise !== null) {
+      const idx = await players3dIndexPromise;
+      this.playersIndexCache = idx;
+      return idx;
+    }
+    players3dIndexPromise = (async () => {
+      try {
+        const res = await fetch(`${MODELS3D_BASE_URL}/players_index.json`, { cache: 'no-cache' });
+        if (!res.ok) {
+          return null;
+        }
+        const parsed = (await res.json()) as Players3DIndexJson;
+        this.playersIndexCache = parsed;
+        return parsed;
+      } catch {
+        return null;
+      }
+    })();
+    return players3dIndexPromise;
   }
 
   public resolveManifestEntry(
@@ -258,25 +459,31 @@ export class Cutscene3DOverlay {
     this.activeStopper?.();
   }
 
-  private resolveActorModelUrl(romId?: number, kit: 'home' | 'away' = 'home'): string {
-    if (romId !== undefined && this.models3dSet) {
-      const exactKey = `${romId}_${kit}`;
-      if (this.models3dSet.has(exactKey)) {
-        return `${MODELS3D_BASE_URL}/player_${exactKey}.glb`;
-      }
-      const altKit = kit === 'home' ? 'away' : 'home';
-      const altKey = `${romId}_${altKit}`;
-      if (this.models3dSet.has(altKey)) {
-        return `${MODELS3D_BASE_URL}/player_${altKey}.glb`;
-      }
+  /**
+   * Resuelve los módulos 3D reales del jugador (`body` + `head_<faceId>`),
+   * SIN fallback silencioso a Axel Blaze.
+   */
+  private resolveModularActorParts(
+    romId?: number,
+    kit: 'home' | 'away' = 'home',
+    overrideFaceId?: number,
+    overrideIsGk?: boolean,
+  ): { bodyUrl: string; headUrl: string | null; faceId: number | null; isGk: boolean } {
+    const idx = this.playersIndexCache;
+    const entry = romId !== undefined ? idx?.players[String(romId)] : undefined;
+
+    const faceId = overrideFaceId ?? entry?.[0] ?? null;
+    const isGk = overrideIsGk ?? Boolean(entry?.[1]);
+    const bodyKey = `${kit}_${isGk ? 'gk' : 'field'}`;
+    const bodyRel = idx?.bodies?.[bodyKey] ?? `bodies/body_${bodyKey}.glb`;
+    const bodyUrl = `${MODELS3D_BASE_URL}/${bodyRel}`;
+    const headUrl = faceId !== null ? `${MODELS3D_BASE_URL}/heads/head_${faceId}.glb` : null;
+
+    if (headUrl === null && romId !== undefined) {
+      console.warn(`[Cutscene3DOverlay] Sin módulo 3D de cabeza para romId=${romId}`);
     }
-    // Fallback seguro garantizado dentro de models3dSet (cero 404s)
-    const preferred = kit === 'away' ? '20_away' : '10_home';
-    if (!this.models3dSet || this.models3dSet.has(preferred)) {
-      return `${MODELS3D_BASE_URL}/player_${preferred}.glb`;
-    }
-    const firstAvailable = this.models3dSet.values().next().value as string | undefined;
-    return `${MODELS3D_BASE_URL}/player_${firstAvailable ?? '10_home'}.glb`;
+
+    return { bodyUrl, headUrl, faceId, isGk };
   }
 
   private async loadTracks(animBaseId: number): Promise<CutsceneTracksJson | null> {
@@ -299,14 +506,11 @@ export class Cutscene3DOverlay {
   }
 
   /**
-   * Reproduce una cinemática 3D real si existe en `manifest.json`.
-   * Soporta:
-   *  - Personajes modulares desacoplados + técnicas combinadas de 2 y 3 jugadores (`actors` / `actorRanges`).
-   *  - Ramas `main` y `fail` (ruptura de portero / gol encajado).
-   *  - Animaciones `BMA0` (color + opacidad), `BTA0` (UV scroll/scale/rot), `BTP0` (flipbooks) y billboards `BB`/`BBY`.
+   * Reproduce una cinemática 3D real con ensamblaje modular en runtime para los 1 739 jugadores,
+   * soporte multi-actor (dobles/triples), ramas `main`/`fail` de portero y fondo de estadio/negro.
    */
   public async play(request: CutscenePlayRequest): Promise<boolean> {
-    const manifest = await this.loadManifest();
+    const [manifest] = await Promise.all([this.loadManifest(), this.loadPlayers3DIndex()]);
     if (!manifest) {
       return false;
     }
@@ -329,10 +533,18 @@ export class Cutscene3DOverlay {
     const activeTimeline = failBranch?.timeline?.length ? failBranch.timeline : tracks.timeline;
     const masterTotal = Math.max(1, failBranch?.masterFrames ?? tracks.meta.masterFrames);
     const effectiveBranch: CutsceneBranch = failBranch ? 'fail' : 'main';
+    const bgMode: CutsceneBackgroundMode = request.backgroundMode ?? loadCutsceneBackgroundMode();
 
     if (this.isPlaying) {
       this.skipCurrent();
     }
+
+    const primaryParts = this.resolveModularActorParts(
+      request.actorRomId,
+      request.actorKit ?? 'home',
+      request.actorFaceId,
+      request.actorIsGk,
+    );
 
     const baseDir = `${CUTSCENE_BASE_URL}/${targetAnimId}`;
     this.isPlaying = true;
@@ -345,7 +557,9 @@ export class Cutscene3DOverlay {
         data-role="cutscene-3d"
         data-anim-id="${targetAnimId}"
         data-branch="${effectiveBranch}"
+        data-bg-mode="${bgMode}"
         data-actor-rom-id="${request.actorRomId ?? ''}"
+        data-actor-face-id="${primaryParts.faceId ?? ''}"
         data-actor-count="${tracks.meta.actorCount ?? 1}"
       >
         <div class="cutscene3d-canvas-wrap" data-role="cutscene-canvas-wrap"></div>
@@ -458,7 +672,7 @@ export class Cutscene3DOverlay {
         const height = Math.max(240, canvasWrap.clientHeight || 420);
 
         scene = new THREE.Scene();
-        scene.background = new THREE.Color(0x000000);
+        scene.background = new THREE.Color(bgMode === 'stadium' ? 0x071022 : 0x000000);
 
         const camera = new THREE.PerspectiveCamera(
           tracks.meta.defaultFovDeg ?? 40,
@@ -515,7 +729,7 @@ export class Cutscene3DOverlay {
           tex.needsUpdate = true;
         };
 
-        // Seleccionar capas de efecto activas (soporta grupos de variante como Mano mágica [[0,2],[1,3]])
+        // Seleccionar capas de efecto activas
         let activeEffectsMeta: EffectLayerMeta[];
         if (tracks.meta.isVariantMode) {
           const groups = tracks.meta.variantGroups;
@@ -531,7 +745,22 @@ export class Cutscene3DOverlay {
           activeEffectsMeta = [...tracks.effects];
         }
 
-        // Resolver lista de actores a instanciar (soporta técnicas individuales, dobles y triples + rival)
+        // Detectar si el efecto ya incluye un escenario espacial/túnel completo (ej. Muro dimensional)
+        const hasFullSpaceBackdrop = activeEffectsMeta.some((em) =>
+          Object.keys(em.fxMaterialHints ?? {}).some((mname) =>
+            /space_cylind|space_bg|stop_bg|universe|galaxy|dome/i.test(mname),
+          ),
+        );
+
+        let stadiumEnv: StadiumEnvironmentHandle | null = null;
+        if (bgMode === 'stadium') {
+          scene.fog = new THREE.FogExp2(0x081326, 0.0014);
+          stadiumEnv = buildStadiumEnvironment(THREE, hasFullSpaceBackdrop);
+          scene.add(stadiumEnv.group);
+          loadedTextures.push(...stadiumEnv.textures);
+        }
+
+        // Resolver lista de actores (1, 2 o 3 aliados + rival si aplica) con módulos 3D reales
         const actorsSpec: readonly ActorSlotSpec[] = tracks.actors?.length
           ? tracks.actors
           : [
@@ -552,34 +781,80 @@ export class Cutscene3DOverlay {
           ...(request.opponentAllyRomIds ?? []),
         ];
 
-        const resolvedActorsToLoad: {
+        const actorsToAssemble: {
           readonly spec: ActorSlotSpec;
-          readonly url: string;
+          readonly bodyUrl: string;
+          readonly headUrl: string | null;
         }[] = [];
 
         for (const spec of actorsSpec) {
           if (spec.side === 'ally') {
-            // Si falta compañero (ej. técnica de clones como Regate múltiple), usa al propio lanzador
             const rid = allyRoster[spec.roleIndex] ?? request.actorRomId;
-            resolvedActorsToLoad.push({
+            const isPrimary = spec.roleIndex === 0;
+            const parts = this.resolveModularActorParts(
+              rid,
+              allyKit,
+              isPrimary ? request.actorFaceId : undefined,
+              isPrimary ? request.actorIsGk : undefined,
+            );
+            actorsToAssemble.push({
               spec,
-              url: this.resolveActorModelUrl(rid, allyKit),
+              bodyUrl: parts.bodyUrl,
+              headUrl: parts.headUrl,
             });
           } else if (request.opponentRomId !== undefined || spec.roleIndex > 0) {
             const rid = oppRoster[spec.roleIndex] ?? request.opponentRomId;
             if (rid !== undefined) {
-              resolvedActorsToLoad.push({
+              const parts = this.resolveModularActorParts(rid, oppKit);
+              actorsToAssemble.push({
                 spec,
-                url: this.resolveActorModelUrl(rid, oppKit),
+                bodyUrl: parts.bodyUrl,
+                headUrl: parts.headUrl,
               });
             }
           }
         }
 
+        // Ensamblaje modular en runtime: cuerpo (22 huesos) + cabeza/cara ligada al mismo Skeleton
+        const assembleActor = async (
+          bodyUrl: string,
+          headUrl: string | null,
+        ): Promise<ThreeNamespace.Group> => {
+          const [bodyGltf, headGltf] = await Promise.all([
+            gltfLoader.loadAsync(bodyUrl),
+            headUrl ? gltfLoader.loadAsync(headUrl) : Promise.resolve(null),
+          ]);
+          const bodyRoot = bodyGltf.scene;
+          if (headGltf) {
+            let bodySkeleton: ThreeNamespace.Skeleton | null = null;
+            bodyRoot.traverse((obj) => {
+              const sm = obj as ThreeNamespace.SkinnedMesh;
+              if (sm.isSkinnedMesh && sm.skeleton && !bodySkeleton) {
+                bodySkeleton = sm.skeleton;
+              }
+            });
+            const headMeshes: ThreeNamespace.SkinnedMesh[] = [];
+            headGltf.scene.traverse((obj) => {
+              const sm = obj as ThreeNamespace.SkinnedMesh;
+              if (sm.isSkinnedMesh) {
+                headMeshes.push(sm);
+              }
+            });
+            for (const hm of headMeshes) {
+              hm.removeFromParent();
+              if (bodySkeleton) {
+                hm.bind(bodySkeleton, hm.bindMatrix);
+              }
+              bodyRoot.add(hm);
+            }
+          }
+          return bodyRoot;
+        };
+
         const texEntries = Object.entries(tracks.effectTextures ?? {});
-        const [actorModelsGltf, actorAnimGltf, ballGltf, loadedEffectsGltf, loadedTexPairs] =
+        const [assembledActors, actorAnimGltf, ballGltf, loadedEffectsGltf, loadedTexPairs] =
           await Promise.all([
-            Promise.all(resolvedActorsToLoad.map((a) => gltfLoader.loadAsync(a.url))),
+            Promise.all(actorsToAssemble.map((a) => assembleActor(a.bodyUrl, a.headUrl))),
             gltfLoader.loadAsync(`${baseDir}/${tracks.assets.actorAnim}`),
             tracks.assets.ball
               ? gltfLoader.loadAsync(`${baseDir}/${tracks.assets.ball}`)
@@ -620,7 +895,7 @@ export class Cutscene3DOverlay {
           });
         };
 
-        // 1. Actores (1, 2 o 3 aliados + rival(es) si existen)
+        // 1. Actores ensamblados
         interface ActiveActorRuntime {
           readonly spec: ActorSlotSpec;
           readonly root: ThreeNamespace.Group;
@@ -628,17 +903,17 @@ export class Cutscene3DOverlay {
         }
         const sharedClip = actorAnimGltf.animations[0];
         const actorRuntimes: ActiveActorRuntime[] = [];
-        for (let i = 0; i < resolvedActorsToLoad.length; i++) {
-          const modelGltf = actorModelsGltf[i];
-          prepareChar(modelGltf.scene);
-          scene.add(modelGltf.scene);
-          const mixer = new THREE.AnimationMixer(modelGltf.scene);
+        for (let i = 0; i < actorsToAssemble.length; i++) {
+          const actorRoot = assembledActors[i];
+          prepareChar(actorRoot);
+          scene.add(actorRoot);
+          const mixer = new THREE.AnimationMixer(actorRoot);
           if (sharedClip) {
             mixer.clipAction(sharedClip).play();
           }
           actorRuntimes.push({
-            spec: resolvedActorsToLoad[i].spec,
-            root: modelGltf.scene,
+            spec: actorsToAssemble[i].spec,
+            root: actorRoot,
             mixer,
           });
         }
@@ -656,7 +931,7 @@ export class Cutscene3DOverlay {
           }
         }
 
-        // 3. Capas de efecto con materiales fieles a Nitro 3D (BMA0 + BTA0 + BTP0 + BB/BBY)
+        // 3. Efectos (BMA0 + BTA0 + BTP0 + BB/BBY)
         interface ActiveEffectRuntime {
           readonly meta: EffectLayerMeta;
           readonly root: ThreeNamespace.Group;
@@ -701,7 +976,6 @@ export class Cutscene3DOverlay {
                 hintsByName.set(mat.name, hint);
               }
 
-              // Clonar textura cuando BTA0 anima UV para evitar colisiones entre materiales compartiendo mapa
               let texMap = mat.map;
               if (texMap && btaMats[mat.name]) {
                 texMap = texMap.clone();
@@ -728,6 +1002,7 @@ export class Cutscene3DOverlay {
                 side: mapSideMode(THREE, hint?.side ?? 'double'),
                 blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
                 vertexColors: Boolean(mesh.geometry?.attributes?.color),
+                fog: false,
               });
               mat.dispose();
               if (Array.isArray(mesh.material)) {
@@ -738,7 +1013,6 @@ export class Cutscene3DOverlay {
               materialsByName.set(basic.name, basic);
             }
 
-            // Mallas opacas / mask primero, mallas translúcidas después ordenadas por capa
             mesh.renderOrder = hasTranslucent ? 10 + i : 1 + i;
           });
 
@@ -798,7 +1072,7 @@ export class Cutscene3DOverlay {
           const cut = findCutForMaster(masterFloat);
           const offset = Math.max(0, masterFloat - cut.masterStart);
 
-          // 1. Actualizar todos los actores sincronizados con el corte maestro
+          // 1. Actores
           for (const ar of actorRuntimes) {
             let range: readonly [number, number] | null | undefined;
             if (cut.actorRanges && ar.spec.slot in cut.actorRanges) {
@@ -860,9 +1134,14 @@ export class Cutscene3DOverlay {
               camera.up.copy(tmpUp);
               camera.lookAt(lookTarget);
             }
+
+            // Ocultar automáticamente el plano de césped si la cámara baja de y = 1.2 o hay túnel espacial
+            if (stadiumEnv) {
+              stadiumEnv.groundMesh.visible = !hasFullSpaceBackdrop && camera.position.y >= 1.2;
+            }
           }
 
-          // 4. Efectos (BCA0 + BMA0 + BTA0 + BTP0 + BB / BBY)
+          // 4. Efectos (BCA0 + BMA0 + BTA0 + BTP0 + BB/BBY)
           for (const fx of fxRuntimes) {
             const eRange = cut.effectRanges[fx.meta.index];
             if (!eRange) {
@@ -874,7 +1153,6 @@ export class Cutscene3DOverlay {
             const eFrameInt = Math.min(fx.meta.totalFrames - 1, Math.floor(eFrame));
             fx.mixer.setTime(eFrame / fps);
 
-            // BMA0: opacidad + color difuso (constante O por frame)
             const bmaMats = fx.meta.bma?.materials ?? {};
             for (const [mname, track] of Object.entries(bmaMats)) {
               const mat = fx.materialsByName.get(mname);
@@ -897,7 +1175,6 @@ export class Cutscene3DOverlay {
               }
             }
 
-            // BTA0 (SRT0): UV scroll, scale y rotation por frame
             const btaMats = fx.meta.bta?.materials ?? {};
             for (const [mname, track] of Object.entries(btaMats)) {
               const mat = fx.materialsByName.get(mname);
@@ -913,7 +1190,6 @@ export class Cutscene3DOverlay {
               tex.rotation = rot;
             }
 
-            // BTP0: flipbook de texturas preservando wrapS/wrapT originales del material
             const btpMats = fx.meta.btp?.materials ?? {};
             for (const [mname, texList] of Object.entries(btpMats)) {
               const mat = fx.materialsByName.get(mname);
@@ -930,7 +1206,6 @@ export class Cutscene3DOverlay {
               }
             }
 
-            // Billboards esféricos (BB) y cilíndricos en eje Y (BBY)
             if (fx.billboardBones.length > 0 || fx.billboardYBones.length > 0) {
               fx.root.updateMatrixWorld(true);
               for (const bone of fx.billboardBones) {
@@ -962,7 +1237,8 @@ export class Cutscene3DOverlay {
         rafId = window.requestAnimationFrame(tick);
       };
 
-      void startRender().catch(() => {
+      void startRender().catch((err) => {
+        console.error('[Cutscene3DOverlay] Render error:', err);
         finish();
       });
     });

@@ -215,7 +215,10 @@ export function getHissatsuEvolutionBonus(hissatsu?: Hissatsu): number {
 }
 
 export function getEffectiveHissatsuPower(hissatsu: Hissatsu): number {
-  return hissatsu.basePower + getHissatsuEvolutionBonus(hissatsu);
+  // En IE2, las técnicas base de coste bajo (ej. Barrido defensivo, Entrada huracán, Despeje de fuego)
+  // traen offset 0 en command.dat pero mantienen un suelo efectivo para superar comandos normales.
+  const effectiveBase = Math.max(20, hissatsu.basePower);
+  return effectiveBase + getHissatsuEvolutionBonus(hissatsu);
 }
 
 export function getHissatsuDisplayName(hissatsu: Hissatsu): string {
@@ -306,13 +309,13 @@ export function calculateBlockPower(
 }
 
 export function getShotDistanceFactor(distanceToGoal: number, isLongShot = false): number {
-  // Caída real por distancia a portería (campo 1500x2100):
-  // - Área (~300px): 100% potencia
-  // - Medio campo (~950px): tiro lejano [L] cae a ~67% (requiere buen stat/técnica o fallo rival)
-  // - Campo propio (~1400px+): cae hasta 48%
-  const startDecayDist = 300;
+  // Caída real por distancia a portería (campo compacto 1260x1760):
+  // - Área (~255px): 100% potencia
+  // - Medio campo (~800px): tiro lejano [L] cae a ~67% (requiere buen stat/técnica o fallo rival)
+  // - Campo propio (~1200px+): cae hasta 48%
+  const startDecayDist = 255;
   const minDistFactor = isLongShot ? 0.48 : 0.42;
-  const distDecayDivisor = isLongShot ? 1950 : 1450;
+  const distDecayDivisor = isLongShot ? 1640 : 1220;
   return clamp(
     1 - Math.max(0, distanceToGoal - startDecayDist) / distDecayDivisor,
     minDistFactor,

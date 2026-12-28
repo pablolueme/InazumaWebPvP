@@ -50,8 +50,12 @@ import type {
 } from '../data/romDatabase';
 import type { Cutscene3DOverlay, CutsceneBranch } from '../ui/Cutscene3DOverlay';
 import type { DuelOverlay } from '../ui/DuelOverlay';
-import { loadCutsceneFrequencyMode } from '../ui/TopScreenHud';
-import type { CutsceneFrequencyMode, TopScreenHud } from '../ui/TopScreenHud';
+import { loadCutsceneBackgroundMode, loadCutsceneFrequencyMode } from '../ui/TopScreenHud';
+import type {
+  CutsceneBackgroundMode,
+  CutsceneFrequencyMode,
+  TopScreenHud,
+} from '../ui/TopScreenHud';
 import { PlayerEntity } from './PlayerEntity';
 import type { AutoMoveTarget } from './PlayerEntity';
 
@@ -77,13 +81,13 @@ const ROUTE_DRAG_MIN_PX = 14;
 const PATH_SAMPLE_DISTANCE = 12;
 const GOAL_CLICK_MARGIN = 35;
 
-const MAX_PASS_RANGE = 340;
-const PASS_MAGNET_RADIUS = 84;
+const MAX_PASS_RANGE = 295;
+const PASS_MAGNET_RADIUS = 74;
 const BALL_PICKUP_RADIUS = 28;
 const BALL_FRICTION_RATE = 1.45;
 const GK_AUTO_PASS_DELAY_MS = 280;
 
-// Velocidades automáticas equilibradas para el campo compacto 1500x2100
+// Velocidades automáticas equilibradas para el campo compacto 1260x1760
 const AUTO_ADVANCE_SPEED_PX = 38;
 const TEAMMATE_SUPPORT_SPEED_PX = 34;
 const TEAMMATE_CATCHUP_SPEED_PX = 48;
@@ -92,8 +96,9 @@ const RIVAL_ZONE_SPEED_PX = 32;
 const RIVAL_CATCHUP_SPEED_PX = 44;
 const RIVAL_PRESS_SPEED_PX = 76;
 const RIVAL_CARRY_SPEED_PX = 46;
-const RIVAL_PRESS_RADIUS = 330;
-const RIVAL_SHOT_ZONE_DEPTH = 260;
+const RIVAL_PRESS_RADIUS = 280;
+const RIVAL_SHOT_ZONE_DEPTH = 225;
+const AREA_SHOT_DISTANCE_PX = 390;
 
 const DUEL_TRIGGER_DISTANCE = 44;
 const COUNTER_WINDOW_MS = 1000;
@@ -105,9 +110,9 @@ const LOSER_STUN_MS = 2200;
 const BASE_CAMERA_ZOOM = 1.25;
 
 const TACTIC_SHIFT_Y: Record<TeamTactic, number> = {
-  offensive: -210,
+  offensive: -175,
   balanced: 0,
-  defensive: 200,
+  defensive: 165,
 };
 
 const PITCH_LEFT = VERTICAL_PITCH.fieldX;
@@ -176,6 +181,7 @@ export class MatchScene extends Phaser.Scene {
   private activePresetId: PvpPresetId = 'balanced';
   private activeTactic: TeamTactic = 'balanced';
   private cutsceneMode: CutsceneFrequencyMode = loadCutsceneFrequencyMode();
+  private cutsceneBgMode: CutsceneBackgroundMode = loadCutsceneBackgroundMode();
   private activeMatchSetup: PvpMatchSetup | null = null;
   private setupToken = 0;
   private readonly hissatsuProgress = defaultHissatsuProgress;
@@ -288,7 +294,7 @@ export class MatchScene extends Phaser.Scene {
         { x: this.ballCarrier.x, y: this.ballCarrier.y },
         { x: PITCH_CX, y: PITCH_TOP },
       );
-      this.startPlayerShotDuel(this.ballCarrier, this.redKeeper, distToGoal > 460);
+      this.startPlayerShotDuel(this.ballCarrier, this.redKeeper, distToGoal > AREA_SHOT_DISTANCE_PX);
     });
     this.topHud?.onBenchClick(() => {
       if (this.isMatchReady && !this.isDuelActive) {
@@ -297,6 +303,9 @@ export class MatchScene extends Phaser.Scene {
     });
     this.topHud?.onCutsceneModeChange((mode) => {
       this.cutsceneMode = mode;
+    });
+    this.topHud?.onCutsceneBgChange((bgMode) => {
+      this.cutsceneBgMode = bgMode;
     });
 
     // 5. Configurar controles: 1º Clic portería (Tiro), 2º Jugador azul (Ruta), 3º Césped (Pase)
@@ -720,7 +729,7 @@ export class MatchScene extends Phaser.Scene {
       { x: PITCH_CX, y: PITCH_TOP },
     );
 
-    if (distToGoal <= 460) {
+    if (distToGoal <= AREA_SHOT_DISTANCE_PX) {
       const affordableShots = carrier.profile.hissatsu.filter(
         (h) => h.type === 'TIRO' && carrier.profile.stats.pt >= h.ptCost,
       );
@@ -1540,6 +1549,8 @@ export class MatchScene extends Phaser.Scene {
       subtitle: opts.subtitle,
       actorName: actor.playerName,
       actorRomId: actor.profile.romId,
+      actorFaceId: actor.profile.faceId,
+      actorIsGk: actor.role === 'POR',
       actorKit: actor.team === 'player' ? 'home' : 'away',
       allyRomIds: this.getNearestTeammates(actor, 2),
       opponentRomId: opts.opponent?.profile.romId,
@@ -1547,6 +1558,7 @@ export class MatchScene extends Phaser.Scene {
       opponentAllyRomIds: opts.opponent ? this.getNearestTeammates(opts.opponent, 2) : undefined,
       elementLabel: tech.element,
       branch: opts.branch ?? 'main',
+      backgroundMode: this.cutsceneBgMode,
     });
   }
 
@@ -2396,8 +2408,8 @@ export class MatchScene extends Phaser.Scene {
       } else {
         const safeY =
           kickoffTeam === 'rival'
-            ? Math.max(spec.homeY, Math.round(PITCH_CY + 190))
-            : Math.max(spec.homeY, Math.round(PITCH_CY + 96));
+            ? Math.max(spec.homeY, Math.round(PITCH_CY + 158))
+            : Math.max(spec.homeY, Math.round(PITCH_CY + 80));
         player.setPosition(spec.homeX, safeY);
       }
       player.facingX = 0;
@@ -2419,8 +2431,8 @@ export class MatchScene extends Phaser.Scene {
       } else {
         const safeY =
           kickoffTeam === 'player'
-            ? Math.min(spec.homeY, Math.round(PITCH_CY - 190))
-            : Math.min(spec.homeY, Math.round(PITCH_CY - 96));
+            ? Math.min(spec.homeY, Math.round(PITCH_CY - 158))
+            : Math.min(spec.homeY, Math.round(PITCH_CY - 80));
         player.setPosition(spec.homeX, safeY);
       }
       player.facingX = 0;
