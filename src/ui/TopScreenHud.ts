@@ -88,6 +88,8 @@ export class TopScreenHud {
   private readonly longShotBtn: HTMLButtonElement;
   private readonly benchBtn: HTMLButtonElement;
 
+  private lastSelectedProfileId: string | null = null;
+  private lastSelectedHasLongShot = false;
   private presetChangeHandler: ((presetId: PvpPresetId) => void) | null = null;
   private tacticChangeHandler: ((tactic: TeamTactic) => void) | null = null;
   private centerCamHandler: (() => void) | null = null;
@@ -95,7 +97,11 @@ export class TopScreenHud {
   private benchOpenHandler: (() => void) | null = null;
   private evoToastTimer: number | null = null;
 
-  constructor(container: HTMLElement, initialState: TopScreenHudState) {
+  constructor(
+    container: HTMLElement,
+    initialState: TopScreenHudState,
+    fieldControlsContainer?: HTMLElement | null,
+  ) {
     this.rootEl = container;
     const initialPreset: PvpPresetId = initialState.presetId ?? 'balanced';
     const initialTactic: TeamTactic = initialState.tactic ?? 'balanced';
@@ -105,6 +111,7 @@ export class TopScreenHud {
       <div class="hud-top-bar">
         <div class="hud-team hud-team--home">
           <span class="hud-team-badge"></span>
+          <span class="hud-team-role-pill hud-team-role-pill--home">TU EQUIPO</span>
           <span class="hud-team-name" data-role="home-name">${escapeHtml(initialState.homeName)}</span>
           <span class="hud-score" data-role="home-score">${initialState.homeScore}</span>
         </div>
@@ -117,6 +124,7 @@ export class TopScreenHud {
         <div class="hud-team hud-team--away">
           <span class="hud-score" data-role="away-score">${initialState.awayScore}</span>
           <span class="hud-team-name" data-role="away-name">${escapeHtml(initialState.awayName)}</span>
+          <span class="hud-team-role-pill hud-team-role-pill--away">IA RIVAL</span>
           <span class="hud-team-badge"></span>
         </div>
       </div>
@@ -125,15 +133,6 @@ export class TopScreenHud {
         <div class="hud-selected-player" data-role="selected-player"></div>
 
         <div class="hud-tactical-tools">
-          <button
-            type="button"
-            class="hud-action-btn hud-action-btn--longshot"
-            data-role="longshot-btn"
-            hidden
-          >
-            🔥 TIRAR (L)
-          </button>
-
           <div class="hud-tactic-group" role="group" aria-label="Táctica rápida de equipo">
             <button
               type="button"
@@ -158,18 +157,6 @@ export class TopScreenHud {
               title="Repliega la línea defensiva"
             >
               Defensiva
-            </button>
-          </div>
-
-          <div class="hud-cam-group">
-            <span class="hud-cam-mode" data-role="cam-mode">Siguiendo</span>
-            <button
-              type="button"
-              class="hud-action-btn hud-action-btn--cam"
-              data-role="center-cam-btn"
-              title="Centrar cámara en el balón (Espacio)"
-            >
-              🎯 Centrar cámara
             </button>
           </div>
 
@@ -223,6 +210,33 @@ export class TopScreenHud {
       </div>
     `;
 
+    // Controles tácticos flotantes pegados al campo (lateral izquierdo = Tiro/T[L], esquina inferior derecha = Centrar cámara)
+    const controlsHost = fieldControlsContainer ?? container;
+    if (fieldControlsContainer) {
+      fieldControlsContainer.innerHTML = `
+        <button
+          type="button"
+          class="field-float-btn field-float-btn--shot"
+          data-role="longshot-btn"
+          hidden
+        >
+          🔥 T [L]
+        </button>
+
+        <div class="field-float-cam" data-role="field-cam-dock">
+          <span class="hud-cam-mode" data-role="cam-mode">Siguiendo</span>
+          <button
+            type="button"
+            class="field-float-btn field-float-btn--cam"
+            data-role="center-cam-btn"
+            title="Centrar cámara y seguir al balón (Espacio)"
+          >
+            🎯 Centrar cámara
+          </button>
+        </div>
+      `;
+    }
+
     this.homeNameEl = this.requireElement(container, '[data-role="home-name"]');
     this.awayNameEl = this.requireElement(container, '[data-role="away-name"]');
     this.homeScoreEl = this.requireElement(container, '[data-role="home-score"]');
@@ -236,16 +250,25 @@ export class TopScreenHud {
     this.presetBadgeEl = this.requireElement(container, '[data-role="rom-badge"]');
     this.presetInfoEl = this.requireElement(container, '[data-role="preset-info"]');
     this.evoToastEl = this.requireElement(container, '[data-role="evo-toast"]');
-    this.camModeEl = this.requireElement(container, '[data-role="cam-mode"]');
+    this.camModeEl = this.requireElement(controlsHost, '[data-role="cam-mode"]');
     this.centerCamBtn = this.requireElement(
-      container,
+      controlsHost,
       '[data-role="center-cam-btn"]',
     ) as HTMLButtonElement;
     this.longShotBtn = this.requireElement(
-      container,
+      controlsHost,
       '[data-role="longshot-btn"]',
     ) as HTMLButtonElement;
     this.benchBtn = this.requireElement(container, '[data-role="bench-btn"]') as HTMLButtonElement;
+
+    // Evitar que clics sobre los botones flotantes se propaguen al canvas de Phaser
+    const stopCanvasLeak = (ev: Event): void => {
+      ev.stopPropagation();
+    };
+    for (const el of [this.centerCamBtn, this.longShotBtn]) {
+      el.addEventListener('pointerdown', stopCanvasLeak);
+      el.addEventListener('mousedown', stopCanvasLeak);
+    }
 
     this.presetButtons = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[data-preset-id]'),
@@ -319,12 +342,29 @@ export class TopScreenHud {
     }
   }
 
-  public setLongShotButton(available: boolean, techName?: string): void {
+  public setLongShotButton(
+    available: boolean,
+    techName?: string,
+    mode: 'long' | 'area' = 'long',
+  ): void {
     this.longShotBtn.hidden = !available;
-    if (available) {
-      this.longShotBtn.textContent = techName
-        ? `🔥 TIRAR LEJANO [L] · ${techName}`
-        : '🔥 TIRAR LEJANO [L]';
+    this.longShotBtn.disabled = !available;
+    if (!available) {
+      this.longShotBtn.innerHTML = '';
+      this.longShotBtn.removeAttribute('title');
+      return;
+    }
+
+    if (mode === 'area') {
+      this.longShotBtn.innerHTML = `<span class="field-shot-main">🔥 TIRAR</span><span class="field-shot-sub">${
+        techName ? escapeHtml(techName) : 'En área'
+      }</span>`;
+      this.longShotBtn.title = 'Disparar a portería';
+    } else {
+      this.longShotBtn.innerHTML = `<span class="field-shot-main">🔥 T [L]</span><span class="field-shot-sub">${
+        techName ? escapeHtml(techName) : 'Lejano'
+      }</span>`;
+      this.longShotBtn.title = techName ? `Tiro Lejano [L]: ${techName}` : 'Tiro Lejano [L]';
     }
   }
 
@@ -340,16 +380,41 @@ export class TopScreenHud {
 
   public setSelectedPlayer(profile: PlayerProfile | null): void {
     if (!profile) {
+      this.lastSelectedProfileId = null;
       this.selectedStripEl.innerHTML = '';
       return;
     }
 
     const { stats } = profile;
-    const elementMeta = ELEMENT_META[profile.element];
     const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
     const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
     const isTired = pePct < 45;
     const hasLongShot = profile.hissatsu.some((h) => h.type === 'TIRO' && Boolean(h.isLongShot));
+
+    // Evitar reconstruir el DOM (y recargar <img>) si sigue seleccionado el mismo jugador -> 0 tirones en pases
+    if (
+      this.lastSelectedProfileId === profile.id &&
+      this.lastSelectedHasLongShot === hasLongShot
+    ) {
+      const peFill = this.selectedStripEl.querySelector<HTMLElement>('[data-role="sel-pe-fill"]');
+      const peNum = this.selectedStripEl.querySelector<HTMLElement>('[data-role="sel-pe-num"]');
+      const ptFill = this.selectedStripEl.querySelector<HTMLElement>('[data-role="sel-pt-fill"]');
+      const ptNum = this.selectedStripEl.querySelector<HTMLElement>('[data-role="sel-pt-num"]');
+      const tiredPill = this.selectedStripEl.querySelector<HTMLElement>('[data-role="sel-tired"]');
+      if (peFill && peNum && ptFill && ptNum) {
+        peFill.style.width = `${pePct}%`;
+        peFill.className = `hud-bar-fill ${isTired ? 'hud-bar-fill--tired' : 'hud-bar-fill--pe'}`;
+        peNum.textContent = `${stats.pe}/${stats.maxPe}`;
+        ptFill.style.width = `${ptPct}%`;
+        ptNum.textContent = `${stats.pt}/${stats.maxPt}`;
+        if (tiredPill) tiredPill.hidden = !isTired;
+        return;
+      }
+    }
+
+    this.lastSelectedProfileId = profile.id;
+    this.lastSelectedHasLongShot = hasLongShot;
+    const elementMeta = ELEMENT_META[profile.element];
 
     this.selectedStripEl.innerHTML = `
       ${renderPixelPortraitHtml(profile, 48, 'hud-selected-portrait')}
@@ -360,22 +425,22 @@ export class TopScreenHud {
           <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
           <span class="hud-role-tag">${profile.role}</span>
           ${hasLongShot ? '<span class="tech-flag-badge tech-flag-badge--long" title="Tiene Tiro Lejano [L]">L</span>' : ''}
-          ${isTired ? '<span class="hud-tired-pill">Cansado</span>' : ''}
+          <span class="hud-tired-pill" data-role="sel-tired" ${isTired ? '' : 'hidden'}>Cansado</span>
         </div>
         <div class="hud-selected-bars">
           <span class="hud-mini-bar">
             <span class="hud-bar-label hud-bar-label--pe">PE</span>
             <span class="hud-bar-track hud-bar-track--mini">
-              <span class="hud-bar-fill ${isTired ? 'hud-bar-fill--tired' : 'hud-bar-fill--pe'}" style="width:${pePct}%"></span>
+              <span class="hud-bar-fill ${isTired ? 'hud-bar-fill--tired' : 'hud-bar-fill--pe'}" data-role="sel-pe-fill" style="width:${pePct}%"></span>
             </span>
-            <span class="hud-bar-num">${stats.pe}/${stats.maxPe}</span>
+            <span class="hud-bar-num" data-role="sel-pe-num">${stats.pe}/${stats.maxPe}</span>
           </span>
           <span class="hud-mini-bar">
             <span class="hud-bar-label hud-bar-label--pt">PT</span>
             <span class="hud-bar-track hud-bar-track--mini">
-              <span class="hud-bar-fill hud-bar-fill--pt" style="width:${ptPct}%"></span>
+              <span class="hud-bar-fill hud-bar-fill--pt" data-role="sel-pt-fill" style="width:${ptPct}%"></span>
             </span>
-            <span class="hud-bar-num">${stats.pt}/${stats.maxPt}</span>
+            <span class="hud-bar-num" data-role="sel-pt-num">${stats.pt}/${stats.maxPt}</span>
           </span>
         </div>
       </div>

@@ -111,11 +111,16 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     this.lastDirection = this.computeDirection();
 
     const hasRealSprite =
-      typeof config.spriteKey === 'string' && scene.textures.exists(config.spriteKey);
+      typeof config.spriteKey === 'string' &&
+      scene.textures.exists(config.spriteKey) &&
+      scene.textures.get(config.spriteKey).frameTotal > 1;
     this.spriteKey = hasRealSprite ? config.spriteKey! : null;
 
-    // Sombra ovalada bajo los pies
+    // Sombra ovalada bajo los pies + aro sutil de bando (Azul = Tu equipo / Rojo = IA Rival)
     const shadow = scene.add.ellipse(0, 11, 26, 10, 0x000000, 0.36);
+    const teamRing = scene.add.graphics();
+    teamRing.lineStyle(1.8, config.team === 'player' ? 0x38bdf8 : 0xf87171, 0.72);
+    teamRing.strokeEllipse(0, 11, 28, 12);
 
     // Aro amarillo sutil de selección en el césped
     this.selectionRing = scene.add.graphics();
@@ -188,6 +193,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
 
     this.add([
       shadow,
+      teamRing,
       this.selectionRing,
       this.immuneRing,
       this.spriteGroup,
@@ -375,10 +381,11 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       }
     }
 
-    // Desgaste progresivo de PE al correr (más notable al esprintar en rutas manuales)
+    // Desgaste progresivo de PE al correr (mitigado realmente por la stat Aguante)
     if (moved && this.role !== 'POR' && this.profile.stats.pe > 0) {
-      const drainPerSec = movedOnManualPath ? 1.8 : 0.45;
-      this.peDrainAccumulator += drainPerSec * deltaSeconds;
+      const baseDrainPerSec = movedOnManualPath ? 1.8 : 0.45;
+      const aguanteMitigation = clamp(1.18 - this.profile.stats.aguante * 0.0045, 0.55, 1.15);
+      this.peDrainAccumulator += baseDrainPerSec * aguanteMitigation * deltaSeconds;
       if (this.peDrainAccumulator >= 1) {
         const loss = Math.floor(this.peDrainAccumulator);
         this.peDrainAccumulator -= loss;

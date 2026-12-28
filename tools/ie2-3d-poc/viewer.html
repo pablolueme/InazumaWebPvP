@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>IE2 3D PoC — Tornado de fuego (Axel Blaze)</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        background: #000000;
+        color: #f8fafc;
+        font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+        overflow: hidden;
+      }
+      #viewport {
+        position: fixed;
+        inset: 0;
+      }
+      #hud-top {
+        position: fixed;
+        top: 12px;
+        left: 14px;
+        right: 14px;
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        pointer-events: none;
+        z-index: 10;
+      }
+      .badge {
+        background: rgba(9, 13, 24, 0.82);
+        border: 1px solid rgba(251, 146, 60, 0.45);
+        border-radius: 10px;
+        padding: 8px 12px;
+        backdrop-filter: blur(6px);
+        font-size: 12px;
+        line-height: 1.4;
+      }
+      .badge strong {
+        color: #fb923c;
+        font-size: 13px;
+        letter-spacing: 0.03em;
+      }
+      .badge .muted {
+        color: #94a3b8;
+      }
+      #status-pill {
+        background: rgba(9, 13, 24, 0.84);
+        border: 1px solid rgba(56, 189, 248, 0.4);
+        border-radius: 999px;
+        padding: 6px 12px;
+        font-size: 12px;
+        color: #e0f2fe;
+      }
+      #controls-bar {
+        position: fixed;
+        left: 14px;
+        right: 14px;
+        bottom: 14px;
+        z-index: 10;
+        background: rgba(10, 14, 24, 0.9);
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 12px;
+        padding: 10px 14px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 14px;
+        backdrop-filter: blur(8px);
+      }
+      button {
+        appearance: none;
+        border: 1px solid rgba(148, 163, 184, 0.35);
+        background: #1e293b;
+        color: #f8fafc;
+        border-radius: 8px;
+        padding: 6px 11px;
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background 0.12s ease, border-color 0.12s ease;
+      }
+      button:hover {
+        background: #334155;
+      }
+      button.active {
+        background: #ea580c;
+        border-color: #fdba74;
+        color: #ffffff;
+      }
+      button.active-blue {
+        background: #0284c7;
+        border-color: #7dd3fc;
+        color: #ffffff;
+      }
+      .group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .scrubber-wrap {
+        flex: 1 1 240px;
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+      input[type='range'] {
+        accent-color: #fb923c;
+        cursor: pointer;
+      }
+      #frame-slider {
+        flex: 1;
+      }
+      #fov-slider {
+        width: 96px;
+      }
+      .mono {
+        font-variant-numeric: tabular-nums;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        font-size: 12px;
+        color: #e2e8f0;
+      }
+      label.chk {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12px;
+        color: #cbd5e1;
+        cursor: pointer;
+        user-select: none;
+      }
+    </style>
+
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+        }
+      }
+    </script>
+  </head>
+  <body>
+    <div id="viewport"></div>
+
+    <div id="hud-top">
+      <div class="badge">
+        <strong>🔥 TORNADO DE FUEGO (100020)</strong> — Axel Blaze · IE2 NDS 3D PoC<br />
+        <span class="muted" id="meta-line">Cargando modelos Nitro 3D (.glb) y pistas...</span>
+      </div>
+      <div id="status-pill" class="mono">Inicializando...</div>
+    </div>
+
+    <div id="controls-bar">
+      <div class="group">
+        <button id="btn-play" class="active">⏸ Pausa</button>
+      </div>
+
+      <div class="scrubber-wrap">
+        <span class="mono" id="frame-readout">F 00 / 71</span>
+        <input id="frame-slider" type="range" min="0" max="71" step="0.05" value="0" />
+        <span class="mono" id="cut-readout">Corte 00</span>
+      </div>
+
+      <div class="group" id="cut-buttons">
+        <button data-cut="-1" class="active">Todos</button>
+        <button data-cut="0">00</button>
+        <button data-cut="1">01</button>
+        <button data-cut="2">02</button>
+        <button data-cut="3">03</button>
+      </div>
+
+      <div class="group">
+        <button id="btn-cam-rom" class="active-blue">🎥 Cámara ROM</button>
+        <button id="btn-cam-orbit">🧭 Órbita libre</button>
+      </div>
+
+      <div class="group">
+        <span class="mono">FOV</span>
+        <input id="fov-slider" type="range" min="20" max="75" step="1" value="40" />
+        <span class="mono" id="fov-readout">40°</span>
+      </div>
+
+      <label class="chk">
+        <input id="chk-smooth" type="checkbox" checked />
+        Suave
+      </label>
+    </div>
+
+    <script type="module">
+      import * as THREE from 'three';
+      import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+      import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+      const viewport = document.getElementById('viewport');
+      const statusPill = document.getElementById('status-pill');
+      const metaLine = document.getElementById('meta-line');
+      const btnPlay = document.getElementById('btn-play');
+      const frameSlider = document.getElementById('frame-slider');
+      const frameReadout = document.getElementById('frame-readout');
+      const cutReadout = document.getElementById('cut-readout');
+      const cutButtons = Array.from(document.querySelectorAll('#cut-buttons button'));
+      const btnCamRom = document.getElementById('btn-cam-rom');
+      const btnCamOrbit = document.getElementById('btn-cam-orbit');
+      const fovSlider = document.getElementById('fov-slider');
+      const fovReadout = document.getElementById('fov-readout');
+      const chkSmooth = document.getElementById('chk-smooth');
+
+      // Escena y renderizador sobre fondo negro puro (#000000)
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x000000);
+
+      const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.5, 2000);
+      camera.position.set(-15, 30, 40);
+
+      const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.NoToneMapping;
+      viewport.appendChild(renderer.domElement);
+
+      const orbit = new OrbitControls(camera, renderer.domElement);
+      orbit.enableDamping = true;
+      orbit.target.set(0, 14, 0);
+      orbit.enabled = false;
+
+      // Iluminación limpia estilo DS (alta luz ambiental + luz direccional cálida para volumen)
+      const ambientLight = new THREE.AmbientLight(0xffffff, 2.2);
+      scene.add(ambientLight);
+      const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.35);
+      keyLight.position.set(40, 90, 60);
+      scene.add(keyLight);
+      const rimLight = new THREE.DirectionalLight(0xff7733, 0.75);
+      rimLight.position.set(-40, 30, -50);
+      scene.add(rimLight);
+
+      // Rejilla sutil opcional solo visible en modo Órbita libre
+      const orbitGrid = new THREE.GridHelper(180, 18, 0x334155, 0x1e293b);
+      orbitGrid.visible = false;
+      scene.add(orbitGrid);
+
+      const gltfLoader = new GLTFLoader();
+      const texLoader = new THREE.TextureLoader();
+
+      function configureNdsTexture(tex) {
+        if (!tex) return;
+        tex.magFilter = THREE.NearestFilter;
+        tex.minFilter = THREE.NearestFilter;
+        tex.generateMipmaps = false;
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.needsUpdate = true;
+      }
+
+      const state = {
+        ready: false,
+        playing: true,
+        smooth: true,
+        cameraMode: 'rom', // 'rom' | 'orbit'
+        activeCut: -1, // -1 = todos (1..71), 0..3 = corte individual
+        frame: 1.0,
+        fps: 15.0,
+        totalFrames: 72,
+        ballTotalFrames: 58,
+        fov: 40,
+      };
+
+      let tracks = null;
+      let axelMixer = null;
+      let fxMixer = null;
+      let ballMixer = null;
+      let axelAction = null;
+      let fxAction = null;
+      let ballAction = null;
+      let fxMaterialsByName = new Map();
+      let fxTexturesByName = new Map();
+      let fxBillboardBones = [];
+      let fxRoot = null;
+      let axelRoot = null;
+      let ballRoot = null;
+
+      function loadTextureAsync(url) {
+        return new Promise((resolve, reject) => {
+          texLoader.load(
+            url,
+            (tex) => {
+              configureNdsTexture(tex);
+              tex.flipY = false; // glTF UV convention
+              resolve(tex);
+            },
+            undefined,
+            reject,
+          );
+        });
+      }
+
+      function prepareCharacterMaterials(root) {
+        root.traverse((obj) => {
+          if (!obj.isMesh) return;
+          obj.frustumCulled = false;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            configureNdsTexture(mat.map);
+            // Evitar artefactos de z-fighting con el dorsal transparente `no00`
+            if (mat.name && mat.name.includes('no00')) {
+              mat.visible = false;
+            }
+            mat.needsUpdate = true;
+          }
+        });
+      }
+
+      function prepareEffectMaterials(root, hints) {
+        root.traverse((obj) => {
+          if (!obj.isMesh) return;
+          obj.frustumCulled = false;
+          obj.renderOrder = 5;
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            configureNdsTexture(mat.map);
+            mat.transparent = true;
+            mat.depthWrite = false;
+            mat.side = THREE.DoubleSide;
+            // En DS los efectos de fuego usan tonos cálidos auto-iluminados
+            const hint = hints?.[mat.name];
+            if (hint?.blendHint === 'additive') {
+              mat.blending = THREE.AdditiveBlending;
+            }
+            // Convertir a MeshBasicMaterial conservando skinning + vertexColors + textura para brillo puro de fuego
+            const basic = new THREE.MeshBasicMaterial({
+              name: mat.name,
+              map: mat.map,
+              color: mat.color ? mat.color.clone() : new THREE.Color(0xffffff),
+              opacity: mat.opacity,
+              transparent: true,
+              depthWrite: false,
+              side: THREE.DoubleSide,
+              blending: hint?.blendHint === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
+              vertexColors: Boolean(obj.geometry?.attributes?.color),
+            });
+            if (Array.isArray(obj.material)) {
+              const idx = obj.material.indexOf(mat);
+              obj.material[idx] = basic;
+            } else {
+              obj.material = basic;
+            }
+            fxMaterialsByName.set(basic.name, basic);
+          }
+        });
+      }
+
+      function mapPlayerFrameToBallFrame(f) {
+        if (!tracks?.cuts?.length) return Math.min(f, state.ballTotalFrames - 1);
+        for (const cut of tracks.cuts) {
+          if (f >= cut.startFrame && f <= cut.endFrame + 0.999) {
+            const offset = Math.max(0, f - cut.startFrame);
+            return Math.min(cut.ballEndFrame, cut.ballStartFrame + offset);
+          }
+        }
+        if (f < tracks.cuts[0].startFrame) return tracks.cuts[0].ballStartFrame;
+        return state.ballTotalFrames - 1;
+      }
+
+      function getCutIndexForFrame(f) {
+        if (!tracks?.cuts?.length) return 0;
+        for (const cut of tracks.cuts) {
+          if (f >= cut.startFrame && f <= cut.endFrame + 0.999) return cut.index;
+        }
+        return f < tracks.cuts[0].startFrame ? 0 : tracks.cuts.length - 1;
+      }
+
+      const _tmpEye0 = new THREE.Vector3();
+      const _tmpEye1 = new THREE.Vector3();
+      const _tmpLook0 = new THREE.Vector3();
+      const _tmpLook1 = new THREE.Vector3();
+      const _tmpUp = new THREE.Vector3();
+      const _tmpForward = new THREE.Vector3();
+      const _tmpQuat = new THREE.Quaternion();
+      const _tmpParentQuat = new THREE.Quaternion();
+
+      function applyRomCamera(frameVal) {
+        if (!tracks?.camera?.length) return;
+        const maxIdx = tracks.camera.length - 1;
+        const clamped = Math.max(0, Math.min(maxIdx, frameVal));
+        const i0 = Math.floor(clamped);
+        const i1 = Math.min(maxIdx, i0 + 1);
+        // No interpolar a través de un salto de corte (cambio brusco de plano de cámara!)
+        const cut0 = getCutIndexForFrame(i0);
+        const cut1 = getCutIndexForFrame(i1);
+        const frac = state.smooth && cut0 === cut1 ? clamped - i0 : 0;
+
+        const k0 = tracks.camera[i0];
+        const k1 = tracks.camera[i1];
+        _tmpEye0.set(k0.eye[0], k0.eye[1], k0.eye[2]);
+        _tmpEye1.set(k1.eye[0], k1.eye[1], k1.eye[2]);
+        _tmpLook0.set(k0.lookat[0], k0.lookat[1], k0.lookat[2]);
+        _tmpLook1.set(k1.lookat[0], k1.lookat[1], k1.lookat[2]);
+
+        camera.position.lerpVectors(_tmpEye0, _tmpEye1, frac);
+        const lookTarget = _tmpLook0.lerp(_tmpLook1, frac);
+
+        // Aplicar roll desde rollTrans (vector [rx, ry, 0] unitario del nodo `roll` de cmr_10002000)
+        const rx0 = k0.rollTrans?.[0] ?? 0;
+        const ry0 = k0.rollTrans?.[1] ?? 1;
+        const rx1 = k1.rollTrans?.[0] ?? 0;
+        const ry1 = k1.rollTrans?.[1] ?? 1;
+        const rx = rx0 + (rx1 - rx0) * frac;
+        const ry = ry0 + (ry1 - ry0) * frac;
+        const rollAngle = Math.atan2(rx, ry);
+
+        camera.up.set(0, 1, 0);
+        camera.lookAt(lookTarget);
+        if (Math.abs(rollAngle) > 1e-4) {
+          _tmpForward.subVectors(lookTarget, camera.position).normalize();
+          _tmpUp.set(0, 1, 0).applyAxisAngle(_tmpForward, rollAngle);
+          camera.up.copy(_tmpUp);
+          camera.lookAt(lookTarget);
+        }
+      }
+
+      function applyBmaAndBtp(frameInt) {
+        if (!tracks) return;
+        const bmaMats = tracks.bma?.materials ?? {};
+        for (const [mname, track] of Object.entries(bmaMats)) {
+          const mat = fxMaterialsByName.get(mname);
+          if (!mat) continue;
+          const alphaArr = track.alpha;
+          const a = alphaArr ? alphaArr[Math.min(frameInt, alphaArr.length - 1)] : 1.0;
+          mat.opacity = a;
+          mat.visible = a > 0.01;
+          if (Array.isArray(track.diffuse) && typeof track.diffuse[0] === 'number') {
+            mat.color.setRGB(track.diffuse[0], track.diffuse[1], track.diffuse[2]);
+          } else if (Array.isArray(track.diffuse)) {
+            const c = track.diffuse[Math.min(frameInt, track.diffuse.length - 1)];
+            if (c) mat.color.setRGB(c[0], c[1], c[2]);
+          }
+        }
+
+        const btpMats = tracks.btp?.materials ?? {};
+        for (const [mname, texList] of Object.entries(btpMats)) {
+          const mat = fxMaterialsByName.get(mname);
+          if (!mat || !texList?.length) continue;
+          const tname = texList[Math.min(frameInt, texList.length - 1)];
+          const tex = fxTexturesByName.get(tname);
+          if (tex && mat.map !== tex) {
+            mat.map = tex;
+            mat.needsUpdate = true;
+          }
+        }
+      }
+
+      function orientBillboardBones() {
+        if (!fxRoot || fxBillboardBones.length === 0) return;
+        fxRoot.updateMatrixWorld(true);
+        for (const bone of fxBillboardBones) {
+          if (!bone.parent) continue;
+          bone.parent.getWorldQuaternion(_tmpParentQuat);
+          _tmpQuat.copy(_tmpParentQuat).invert().multiply(camera.quaternion);
+          bone.quaternion.copy(_tmpQuat);
+        }
+      }
+
+      function setFrame(rawFrame) {
+        const clamped = Math.max(0, Math.min(state.totalFrames - 1, rawFrame));
+        state.frame = clamped;
+        const evalFrame = state.smooth ? clamped : Math.floor(clamped);
+        const frameInt = Math.min(state.totalFrames - 1, Math.floor(clamped));
+        const timeSec = evalFrame / state.fps;
+
+        if (axelMixer && axelAction) {
+          axelMixer.setTime(timeSec);
+        }
+        if (fxMixer && fxAction) {
+          fxMixer.setTime(timeSec);
+        }
+        if (ballMixer && ballAction) {
+          const ballFrame = mapPlayerFrameToBallFrame(evalFrame);
+          ballMixer.setTime(ballFrame / state.fps);
+        }
+
+        applyBmaAndBtp(frameInt);
+
+        if (state.cameraMode === 'rom') {
+          applyRomCamera(evalFrame);
+        }
+        orientBillboardBones();
+
+        frameSlider.value = String(clamped);
+        const cutIdx = getCutIndexForFrame(frameInt);
+        frameReadout.textContent = `F ${String(frameInt).padStart(2, '0')} / ${state.totalFrames - 1}`;
+        cutReadout.textContent = `Corte 0${cutIdx}`;
+        statusPill.textContent = `${state.cameraMode === 'rom' ? 'ROM CAM' : 'ÓRBITA'} · F${String(frameInt).padStart(2, '0')} · Balón F${String(Math.floor(mapPlayerFrameToBallFrame(evalFrame))).padStart(2, '0')}`;
+      }
+
+      function setCameraMode(mode) {
+        state.cameraMode = mode;
+        const isOrbit = mode === 'orbit';
+        orbit.enabled = isOrbit;
+        orbitGrid.visible = isOrbit;
+        btnCamRom.classList.toggle('active-blue', !isOrbit);
+        btnCamOrbit.classList.toggle('active-blue', isOrbit);
+        if (isOrbit) {
+          camera.up.set(0, 1, 0);
+          orbit.update();
+        } else {
+          applyRomCamera(state.frame);
+        }
+      }
+
+      function setFov(deg) {
+        state.fov = deg;
+        camera.fov = deg;
+        camera.updateProjectionMatrix();
+        fovSlider.value = String(deg);
+        fovReadout.textContent = `${deg}°`;
+      }
+
+      // Conectar UI
+      btnPlay.addEventListener('click', () => {
+        state.playing = !state.playing;
+        btnPlay.textContent = state.playing ? '⏸ Pausa' : '▶ Play';
+        btnPlay.classList.toggle('active', state.playing);
+      });
+
+      frameSlider.addEventListener('input', () => {
+        state.playing = false;
+        btnPlay.textContent = '▶ Play';
+        btnPlay.classList.remove('active');
+        setFrame(Number(frameSlider.value));
+      });
+
+      for (const btn of cutButtons) {
+        btn.addEventListener('click', () => {
+          const cutIdx = Number(btn.dataset.cut);
+          state.activeCut = cutIdx;
+          for (const b of cutButtons) b.classList.toggle('active', b === btn);
+          if (cutIdx >= 0 && tracks?.cuts?.[cutIdx]) {
+            setFrame(tracks.cuts[cutIdx].startFrame);
+          } else {
+            setFrame(1);
+          }
+        });
+      }
+
+      btnCamRom.addEventListener('click', () => setCameraMode('rom'));
+      btnCamOrbit.addEventListener('click', () => setCameraMode('orbit'));
+      fovSlider.addEventListener('input', () => setFov(Number(fovSlider.value)));
+      chkSmooth.addEventListener('change', () => {
+        state.smooth = chkSmooth.checked;
+        setFrame(state.frame);
+      });
+
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      // API de inspección para verificación automática en Chrome headless
+      window.__viewerApi = {
+        setFrame: (f) => {
+          state.playing = false;
+          btnPlay.textContent = '▶ Play';
+          btnPlay.classList.remove('active');
+          setFrame(f);
+          renderer.render(scene, camera);
+        },
+        setCameraMode: (m) => {
+          setCameraMode(m);
+          renderer.render(scene, camera);
+        },
+        setFov: (deg) => {
+          setFov(deg);
+          renderer.render(scene, camera);
+        },
+        getState: () => ({
+          ready: state.ready,
+          frame: state.frame,
+          totalFrames: state.totalFrames,
+          cameraMode: state.cameraMode,
+          fov: state.fov,
+          fxMaterials: fxMaterialsByName.size,
+          fxTextures: fxTexturesByName.size,
+          billboardBones: fxBillboardBones.length,
+        }),
+      };
+
+      async function boot() {
+        try {
+          const tracksRes = await fetch('./dump/out/fire_tornado_tracks.json');
+          if (!tracksRes.ok) throw new Error(`HTTP ${tracksRes.status} cargando fire_tornado_tracks.json`);
+          tracks = await tracksRes.json();
+
+          state.fps = tracks.meta?.fps ?? 15;
+          state.totalFrames = tracks.meta?.totalFrames ?? 72;
+          state.ballTotalFrames = tracks.meta?.ballTotalFrames ?? 58;
+          frameSlider.max = String(state.totalFrames - 1);
+          setFov(tracks.meta?.defaultFovDeg ?? 40);
+
+          // Cargar en paralelo las texturas PNG del efecto (para BTP0) y los 3 modelos GLB
+          const texEntries = Object.entries(tracks.effectTextures ?? {});
+          const [axelGltf, fxGltf, ballGltf, ...loadedTexPairs] = await Promise.all([
+            gltfLoader.loadAsync('./dump/out/axel.glb'),
+            gltfLoader.loadAsync('./dump/out/fire_tornado_fx.glb'),
+            gltfLoader.loadAsync('./dump/out/ball.glb'),
+            ...texEntries.map(async ([tname, relPath]) => [tname, await loadTextureAsync(`./${relPath}`)]),
+          ]);
+
+          for (const [tname, tex] of loadedTexPairs) {
+            fxTexturesByName.set(tname, tex);
+          }
+
+          // 1. Axel Blaze
+          axelRoot = axelGltf.scene;
+          prepareCharacterMaterials(axelRoot);
+          scene.add(axelRoot);
+          axelMixer = new THREE.AnimationMixer(axelRoot);
+          if (axelGltf.animations[0]) {
+            axelAction = axelMixer.clipAction(axelGltf.animations[0]);
+            axelAction.play();
+          }
+
+          // 2. Efecto Tornado de fuego
+          fxRoot = fxGltf.scene;
+          prepareEffectMaterials(fxRoot, tracks.fxMaterialHints);
+          scene.add(fxRoot);
+          const bbSet = new Set(tracks.billboardNodes ?? []);
+          fxRoot.traverse((obj) => {
+            if (obj.isBone && bbSet.has(obj.name)) {
+              fxBillboardBones.push(obj);
+            }
+          });
+          fxMixer = new THREE.AnimationMixer(fxRoot);
+          if (fxGltf.animations[0]) {
+            fxAction = fxMixer.clipAction(fxGltf.animations[0]);
+            fxAction.play();
+          }
+
+          // 3. Balón
+          ballRoot = ballGltf.scene;
+          prepareCharacterMaterials(ballRoot);
+          scene.add(ballRoot);
+          ballMixer = new THREE.AnimationMixer(ballRoot);
+          if (ballGltf.animations[0]) {
+            ballAction = ballMixer.clipAction(ballGltf.animations[0]);
+            ballAction.play();
+          }
+
+          metaLine.textContent = `3 GLB · 22 huesos Axel + 38 nodos FX + Balón 58f · ${tracks.cuts.length} cortes CTB\\0 · BMA0 (${Object.keys(tracks.bma.materials).length} mats) · BTP0 (${Object.keys(tracks.btp.materials).length} flipbooks)`;
+          state.ready = true;
+          setFrame(1);
+        } catch (err) {
+          console.error(err);
+          statusPill.textContent = `Error: ${err.message}`;
+          metaLine.textContent = 'Ejecuta python export_fire_tornado.py y sirve esta carpeta vía HTTP local.';
+        }
+      }
+
+      let lastTs = performance.now();
+      function animate(now) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.1, (now - lastTs) / 1000);
+        lastTs = now;
+
+        if (state.ready) {
+          if (state.playing) {
+            let minF = 1;
+            let maxF = state.totalFrames - 1;
+            if (state.activeCut >= 0 && tracks?.cuts?.[state.activeCut]) {
+              minF = tracks.cuts[state.activeCut].startFrame;
+              maxF = tracks.cuts[state.activeCut].endFrame;
+            }
+            let nextF = state.frame + dt * state.fps;
+            if (nextF > maxF) nextF = minF;
+            if (nextF < minF) nextF = minF;
+            setFrame(nextF);
+          } else if (state.cameraMode === 'orbit') {
+            orbit.update();
+            orientBillboardBones();
+          }
+        }
+
+        renderer.render(scene, camera);
+      }
+
+      boot();
+      requestAnimationFrame(animate);
+    </script>
+  </body>
+</html>

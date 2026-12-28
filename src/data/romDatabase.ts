@@ -50,6 +50,7 @@ export interface RomHissatsu {
   readonly isLongShot?: boolean;
   readonly isShotBlock?: boolean;
   readonly specialTag?: 'L' | 'B' | null;
+  readonly animBaseId?: number | null;
   readonly evolutionGroupId: number | null;
   readonly evolutionFamily: EvolutionFamily | null;
   readonly maxEvolutionStage: number;
@@ -211,6 +212,8 @@ export interface CreatePvpMatchOptions {
   readonly playerProgressManager?: HissatsuProgressManager;
   readonly rivalProgressManager?: HissatsuProgressManager;
   readonly trainingByRomId?: Readonly<Record<string, StatTrainingBonus>>;
+  readonly extraHissatsuByRomId?: Readonly<Record<string, readonly number[]>>;
+  readonly bonusLevelsByRomId?: Readonly<Record<string, number>>;
 }
 
 export interface CustomSquadConfig {
@@ -295,7 +298,7 @@ export async function loadRomSpriteManifest(): Promise<RomSpriteManifest | null>
 
   cachedSpriteManifestPromise = (async () => {
     try {
-      const res = await fetch('/assets/ie2/sprites/animations.json');
+      const res = await fetch('/assets/ie2/sprites/animations.json', { cache: 'no-cache' });
       if (!res.ok) {
         return null;
       }
@@ -535,13 +538,13 @@ export function buildPlayerProfileFromRom(
   const stats: PlayerStats = tb
     ? {
         ...baseStats,
-        tiro: baseStats.tiro + (tb.tiro ?? 0),
-        fisico: baseStats.fisico + (tb.fisico ?? 0),
-        control: baseStats.control + (tb.control ?? 0),
-        defensa: baseStats.defensa + (tb.defensa ?? 0),
-        rapidez: baseStats.rapidez + (tb.rapidez ?? 0),
-        aguante: baseStats.aguante + (tb.aguante ?? 0),
-        valor: baseStats.valor + (tb.valor ?? 0),
+        tiro: Math.max(1, baseStats.tiro + (tb.tiro ?? 0)),
+        fisico: Math.max(1, baseStats.fisico + (tb.fisico ?? 0)),
+        control: Math.max(1, baseStats.control + (tb.control ?? 0)),
+        defensa: Math.max(1, baseStats.defensa + (tb.defensa ?? 0)),
+        rapidez: Math.max(1, baseStats.rapidez + (tb.rapidez ?? 0)),
+        aguante: Math.max(1, baseStats.aguante + (tb.aguante ?? 0)),
+        valor: Math.max(1, baseStats.valor + (tb.valor ?? 0)),
       }
     : baseStats;
 
@@ -588,6 +591,7 @@ export function buildPlayerProfileFromRom(
       isLongShot,
       isShotBlock,
       specialTag,
+      animBaseId: romTech.animBaseId ?? null,
       evolutionGroupId: romTech.evolutionGroupId,
       ptCost: romTech.ptCost,
     };
@@ -681,6 +685,7 @@ function build11v11SquadFromFormation(
   roster: readonly RosterMemberSpec[],
   options: BuildProfileOptions,
   trainingByRomId?: Readonly<Record<string, StatTrainingBonus>>,
+  bonusLevelsByRomId?: Readonly<Record<string, number>>,
 ): { squad: PvpPlayerBlueprint[]; formationName: string } {
   const formation = db.formationsByRomId.get(formationRomId);
   const slots =
@@ -711,8 +716,11 @@ function build11v11SquadFromFormation(
       continue;
     }
 
+    const bonusLv = bonusLevelsByRomId?.[String(romPlayer.romId)] ?? 0;
+    const effectiveLevel = Math.min(99, (options.level ?? 50) + bonusLv);
     const baseProfile = buildPlayerProfileFromRom(db, romPlayer, teamPrefix, {
       ...options,
+      level: effectiveLevel,
       extraCommandIds: member.extraCommandIds,
       trainingBonus: trainingByRomId?.[String(romPlayer.romId)],
     });
@@ -742,6 +750,7 @@ function buildBenchSquad(
   benchSpecs: readonly RosterMemberSpec[],
   options: BuildProfileOptions,
   trainingByRomId?: Readonly<Record<string, StatTrainingBonus>>,
+  bonusLevelsByRomId?: Readonly<Record<string, number>>,
 ): PvpPlayerBlueprint[] {
   const bench: PvpPlayerBlueprint[] = [];
   for (const member of benchSpecs) {
@@ -749,8 +758,11 @@ function buildBenchSquad(
     if (!romPlayer) {
       continue;
     }
+    const bonusLv = bonusLevelsByRomId?.[String(romPlayer.romId)] ?? 0;
+    const effectiveLevel = Math.min(99, (options.level ?? 50) + bonusLv);
     const baseProfile = buildPlayerProfileFromRom(db, romPlayer, teamPrefix, {
       ...options,
+      level: effectiveLevel,
       extraCommandIds: member.extraCommandIds,
       trainingBonus: trainingByRomId?.[String(romPlayer.romId)],
     });
@@ -806,10 +818,30 @@ export function createCustomPvpMatch(
     progressManager: playerProgress,
   };
 
-  const starterSpecs: RosterMemberSpec[] = userSquad.starterRomIds.map((romId) =>
-    romId === 1531 ? { romId, extraCommandIds: [387] } : { romId },
-  );
-  const benchSpecs: RosterMemberSpec[] = userSquad.benchRomIds.map((romId) => ({ romId }));
+  const mergeExtraIds = (romId: number): number[] | undefined => {
+    const list: number[] = [];
+    if (romId === 1531) {
+      list.push(387);
+    }
+    const customExtras = options.extraHissatsuByRomId?.[String(romId)];
+    if (customExtras) {
+      for (const cid of customExtras) {
+        if (!list.includes(cid)) {
+          list.push(cid);
+        }
+      }
+    }
+    return list.length > 0 ? list : undefined;
+  };
+
+  const starterSpecs: RosterMemberSpec[] = userSquad.starterRomIds.map((romId) => ({
+    romId,
+    extraCommandIds: mergeExtraIds(romId),
+  }));
+  const benchSpecs: RosterMemberSpec[] = userSquad.benchRomIds.map((romId) => ({
+    romId,
+    extraCommandIds: mergeExtraIds(romId),
+  }));
 
   const blueBuilt = build11v11SquadFromFormation(
     db,
@@ -818,6 +850,7 @@ export function createCustomPvpMatch(
     starterSpecs,
     blueOpts,
     options.trainingByRomId,
+    options.bonusLevelsByRomId,
   );
   const blueBench = buildBenchSquad(
     db,
@@ -825,6 +858,7 @@ export function createCustomPvpMatch(
     benchSpecs,
     blueOpts,
     options.trainingByRomId,
+    options.bonusLevelsByRomId,
   );
 
   return {

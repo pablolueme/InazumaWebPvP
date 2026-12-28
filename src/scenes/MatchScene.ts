@@ -32,6 +32,7 @@ import {
   loadRomDatabase,
   loadRomSpriteManifest,
 } from '../data/romDatabase';
+import type { MatchOutcomeReward } from '../core/accountStore';
 import type {
   PvpMatchSetup,
   PvpPlayerBlueprint,
@@ -40,6 +41,7 @@ import type {
   RomSpriteManifest,
   SpriteAnimName,
 } from '../data/romDatabase';
+import type { Cutscene3DOverlay } from '../ui/Cutscene3DOverlay';
 import type { DuelOverlay } from '../ui/DuelOverlay';
 import type { TopScreenHud } from '../ui/TopScreenHud';
 import { PlayerEntity } from './PlayerEntity';
@@ -67,11 +69,11 @@ const ROUTE_DRAG_MIN_PX = 14;
 const PATH_SAMPLE_DISTANCE = 12;
 const GOAL_CLICK_MARGIN = 35;
 
-const MAX_PASS_RANGE = 320;
-const PASS_MAGNET_RADIUS = 78;
-const BALL_PICKUP_RADIUS = 26;
-const BALL_FRICTION_RATE = 2.2;
-const GK_AUTO_PASS_DELAY_MS = 300;
+const MAX_PASS_RANGE = 340;
+const PASS_MAGNET_RADIUS = 84;
+const BALL_PICKUP_RADIUS = 28;
+const BALL_FRICTION_RATE = 1.45;
+const GK_AUTO_PASS_DELAY_MS = 280;
 
 // Velocidades automáticas equilibradas para el campo compacto 1500x2100
 const AUTO_ADVANCE_SPEED_PX = 38;
@@ -137,10 +139,13 @@ export class MatchScene extends Phaser.Scene {
   private ballVx = 0;
   private ballVy = 0;
   private lastPasser: PlayerEntity | null = null;
+  private intendedPassReceiver: PlayerEntity | null = null;
   private passIgnoreUntil = 0;
   private gkPassScheduledAt: number | null = null;
+  private rivalAiCooldownUntil = 0;
+  private participatedBlueRomIds = new Set<number>();
 
-  private cameraTarget: Phaser.GameObjects.GameObject | null = null;
+  private cameraSnapUntil = 0;
   private isFreeCameraActive = false;
   private isFreeCameraDragging = false;
   private cameraPanLastScreen: Vec2 = { x: 0, y: 0 };
@@ -148,6 +153,7 @@ export class MatchScene extends Phaser.Scene {
   private pathGraphics!: Phaser.GameObjects.Graphics;
   private passAimGraphics!: Phaser.GameObjects.Graphics;
   private shotConeGraphics!: Phaser.GameObjects.Graphics;
+  private shotTrailGraphics!: Phaser.GameObjects.Graphics;
   private aimMode: AimMode = 'none';
   private dragCandidatePlayer: PlayerEntity | null = null;
   private draftPath: Vec2[] = [];
@@ -174,8 +180,11 @@ export class MatchScene extends Phaser.Scene {
   private hudRefreshTimer = 0;
   private topHud: TopScreenHud | null = null;
   private duelOverlay: DuelOverlay | null = null;
+  private cutsceneOverlay: Cutscene3DOverlay | null = null;
   private onReturnToMenuCallback: (() => void) | null = null;
-  private onMatchFinishedCallback: ((homeScore: number, awayScore: number) => number) | null = null;
+  private onMatchFinishedCallback:
+    | ((homeScore: number, awayScore: number, participatedRomIds: readonly number[]) => MatchOutcomeReward)
+    | null = null;
   private pendingLaunchSetup: PvpMatchSetup | null = null;
   private isSceneCreated = false;
 
@@ -189,12 +198,14 @@ export class MatchScene extends Phaser.Scene {
 
     const hudCandidate = this.registry.get('topHud') as TopScreenHud | undefined;
     const overlayCandidate = this.registry.get('duelOverlay') as DuelOverlay | undefined;
+    const cutsceneCandidate = this.registry.get('cutsceneOverlay') as Cutscene3DOverlay | undefined;
     const romDbPromise = this.registry.get('romDbPromise') as Promise<RomDatabase | null> | undefined;
     const spriteManifestPromise = this.registry.get('spriteManifestPromise') as
       | Promise<RomSpriteManifest | null>
       | undefined;
     this.topHud = hudCandidate ?? null;
     this.duelOverlay = overlayCandidate ?? null;
+    this.cutsceneOverlay = cutsceneCandidate ?? null;
 
     // 1. Dibujar el campo vertical de 2200x3200
     const pitchGraphics = this.add.graphics();
@@ -210,6 +221,9 @@ export class MatchScene extends Phaser.Scene {
 
     this.shotConeGraphics = this.add.graphics();
     this.shotConeGraphics.setDepth(14);
+
+    this.shotTrailGraphics = this.add.graphics();
+    this.shotTrailGraphics.setDepth(24);
 
     this.ball = this.createBall(PITCH_CX, PITCH_CY);
     this.ball.setScale(0.82);
@@ -282,7 +296,11 @@ export class MatchScene extends Phaser.Scene {
       | {
           readonly setup: PvpMatchSetup;
           readonly callbacks?: {
-            readonly onMatchFinished?: (homeScore: number, awayScore: number) => number;
+            readonly onMatchFinished?: (
+              homeScore: number,
+              awayScore: number,
+              participatedRomIds: readonly number[],
+            ) => MatchOutcomeReward;
             readonly onReturnToMenu?: () => void;
           };
         }
@@ -315,7 +333,11 @@ export class MatchScene extends Phaser.Scene {
   public launchMatch(
     setup: PvpMatchSetup,
     callbacks: {
-      readonly onMatchFinished?: (homeScore: number, awayScore: number) => number;
+      readonly onMatchFinished?: (
+        homeScore: number,
+        awayScore: number,
+        participatedRomIds: readonly number[],
+      ) => MatchOutcomeReward;
       readonly onReturnToMenu?: () => void;
     } = {},
   ): void {
@@ -343,6 +365,8 @@ export class MatchScene extends Phaser.Scene {
     this.pathGraphics?.clear();
     this.passAimGraphics?.clear();
     this.shotConeGraphics?.clear();
+    this.shotTrailGraphics?.clear();
+    this.topHud?.setLongShotButton(false);
   }
 
   private switchPreset(presetId: PvpPresetId): void {
@@ -457,7 +481,9 @@ export class MatchScene extends Phaser.Scene {
 
     if (queuedAny) {
       this.load.once(Phaser.Loader.Events.COMPLETE, finalizeSpawn);
-      this.load.start();
+      if (!this.load.isLoading()) {
+        this.load.start();
+      }
     } else {
       finalizeSpawn();
     }
@@ -517,7 +543,15 @@ export class MatchScene extends Phaser.Scene {
     this.ballVx = 0;
     this.ballVy = 0;
     this.lastPasser = null;
+    this.intendedPassReceiver = null;
     this.gkPassScheduledAt = null;
+    this.rivalAiCooldownUntil = 0;
+    this.participatedBlueRomIds.clear();
+    for (const bp of setup.blueSquad) {
+      if (bp.romId !== undefined) {
+        this.participatedBlueRomIds.add(bp.romId);
+      }
+    }
     this.aimMode = 'none';
     this.dragCandidatePlayer = null;
     this.draftPath = [];
@@ -528,9 +562,8 @@ export class MatchScene extends Phaser.Scene {
 
     const initialSelected = this.pickDefaultSelectedPlayer();
     this.setSelectedPlayer(initialSelected);
-    this.cameraTarget = null;
-    this.cameras.main.centerOn(initialSelected.x, initialSelected.y);
-    this.setCameraFollowTarget(initialSelected);
+    this.cameras.main.stopFollow();
+    this.cameras.main.centerOn(PITCH_CX, PITCH_CY);
 
     this.topHud?.setTeamNames(setup.homeTeamName, setup.awayTeamName);
     this.topHud?.setScore(this.homeScore, this.awayScore);
@@ -568,17 +601,31 @@ export class MatchScene extends Phaser.Scene {
     const now = this.time.now;
     const deltaSeconds = Math.min(delta / 1000, 0.05);
 
-    // Si un portero tiene el balón, ejecuta su pase automático tras 300ms
+    // Si un portero tiene el balón, ejecuta su pase automático tras 280ms
     this.updateGoalkeeperAutoPass(now);
 
-    // Si el balón está suelto, el jugador más cercano de cada equipo corre a por él
+    // IA táctica del equipo rival con balón (pases a desmarcados y tiros a puerta/lejanos)
+    this.updateRivalBallAi(now);
+    if (this.isDuelActive) {
+      return;
+    }
+
+    // Si el balón está suelto, el jugador más cercano (o receptor del pase) corre a por él
     const blueLooseBallChaser =
       this.ballCarrier === null
-        ? this.findClosestLooseBallChaser(this.bluePlayers, now, true)
+        ? this.intendedPassReceiver &&
+          this.intendedPassReceiver.team === 'player' &&
+          !this.intendedPassReceiver.isStunned(now)
+          ? this.intendedPassReceiver
+          : this.findClosestLooseBallChaser(this.bluePlayers, now, true)
         : null;
     const redLooseBallChaser =
       this.ballCarrier === null
-        ? this.findClosestLooseBallChaser(this.redPlayers, now, false)
+        ? this.intendedPassReceiver &&
+          this.intendedPassReceiver.team === 'rival' &&
+          !this.intendedPassReceiver.isStunned(now)
+          ? this.intendedPassReceiver
+          : this.findClosestLooseBallChaser(this.redPlayers, now, false)
         : null;
 
     // Determinar qué único rival rojo presiona al portador del balón
@@ -621,8 +668,8 @@ export class MatchScene extends Phaser.Scene {
     // Comprobar disparo de duelo (única forma de cambiar posesión si alguien tiene el balón)
     this.checkDuelTrigger(now);
 
-    // Cámara sigue suavemente al portador/balón salvo mientras el usuario usa cámara libre
-    this.updateCameraFollow();
+    // Cámara sigue suavemente y de forma continua al balón/portador salvo en modo Libre
+    this.updateCameraFollow(deltaSeconds, now);
 
     // Redibujar rutas amarillas y línea azul/roja de rango de pase
     this.renderRouteLines();
@@ -641,9 +688,12 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private syncLongShotHudState(): void {
+    // Ocultar siempre salvo cuando se cumplen las 4 condiciones:
+    // (a) posesión azul, (b) partido activo sin duelo ni cinemática, (c) portador de campo, (d) técnica real pagable
     if (
       !this.isMatchReady ||
       this.isDuelActive ||
+      this.cutsceneOverlay?.isActive() ||
       !this.ballCarrier ||
       this.ballCarrier.team !== 'player' ||
       this.ballCarrier.role === 'POR'
@@ -652,9 +702,27 @@ export class MatchScene extends Phaser.Scene {
       return;
     }
 
-    const longShots = getAffordableLongShots(this.ballCarrier.profile);
+    const carrier = this.ballCarrier;
+    const distToGoal = distanceBetween(
+      { x: carrier.x, y: carrier.y },
+      { x: PITCH_CX, y: PITCH_TOP },
+    );
+
+    if (distToGoal <= 460) {
+      const affordableShots = carrier.profile.hissatsu.filter(
+        (h) => h.type === 'TIRO' && carrier.profile.stats.pt >= h.ptCost,
+      );
+      this.topHud?.setLongShotButton(
+        true,
+        affordableShots[0] ? getHissatsuDisplayName(affordableShots[0]) : 'Tiro normal',
+        'area',
+      );
+      return;
+    }
+
+    const longShots = getAffordableLongShots(carrier.profile);
     if (longShots.length > 0) {
-      this.topHud?.setLongShotButton(true, getHissatsuDisplayName(longShots[0]));
+      this.topHud?.setLongShotButton(true, getHissatsuDisplayName(longShots[0]), 'long');
     } else {
       this.topHud?.setLongShotButton(false);
     }
@@ -673,9 +741,13 @@ export class MatchScene extends Phaser.Scene {
     this.ballVx = 0;
     this.ballVy = 0;
     this.lastPasser = null;
+    this.intendedPassReceiver = null;
 
     if (player.team === 'player' && player.role !== 'POR') {
       this.setSelectedPlayer(player);
+    }
+    if (player.team === 'rival') {
+      this.rivalAiCooldownUntil = Math.max(this.rivalAiCooldownUntil, now + 650);
     }
 
     if (player.role === 'POR') {
@@ -691,9 +763,10 @@ export class MatchScene extends Phaser.Scene {
   private centerCameraOnBall(): void {
     this.isFreeCameraDragging = false;
     this.isFreeCameraActive = false;
-    this.cameraTarget = null;
+    this.cameras.main.stopFollow();
+    this.cameraSnapUntil = this.time.now + 520;
     this.topHud?.setFreeCameraActive(false);
-    this.updateCameraFollow();
+    this.updateCameraFollow(0.05, this.time.now);
   }
 
   private findClosestLooseBallChaser(
@@ -881,12 +954,31 @@ export class MatchScene extends Phaser.Scene {
       };
     }
 
-    // Si este rival lleva el balón, avanza hacia la portería azul (abajo)
+    // Si este rival lleva el balón, avanza hacia la portería azul esquivando en diagonal a defensas cercanos
     if (this.ballCarrier === rival) {
+      let aimX = PITCH_CX;
+      let nearestThreat: PlayerEntity | null = null;
+      let nearestDist = 175;
+      for (const blue of this.bluePlayers) {
+        if (blue.role === 'POR') continue;
+        if (blue.y < rival.y - 20) continue;
+        const d = distanceBetween({ x: rival.x, y: rival.y }, { x: blue.x, y: blue.y });
+        if (d < nearestDist) {
+          nearestDist = d;
+          nearestThreat = blue;
+        }
+      }
+      if (nearestThreat) {
+        // Abrir hacia la banda más despejada en lugar de chocar de frente
+        const dodgeDir = rival.x >= nearestThreat.x ? 1 : -1;
+        aimX = clamp(rival.x + dodgeDir * 240, PITCH_LEFT + 90, PITCH_RIGHT - 90);
+      } else {
+        aimX = clamp(PITCH_CX + (rival.homeX - PITCH_CX) * 0.25, PITCH_LEFT + 140, PITCH_RIGHT - 140);
+      }
       return {
-        x: PITCH_CX,
+        x: aimX,
         y: PITCH_BOTTOM - 135,
-        speedPxPerSec: RIVAL_CARRY_SPEED_PX,
+        speedPxPerSec: RIVAL_CARRY_SPEED_PX + 10,
       };
     }
 
@@ -929,6 +1021,93 @@ export class MatchScene extends Phaser.Scene {
       y: targetY,
       speedPxPerSec: dist > 170 ? RIVAL_CATCHUP_SPEED_PX : RIVAL_ZONE_SPEED_PX,
     };
+  }
+
+  private updateRivalBallAi(now: number): void {
+    if (
+      this.isDuelActive ||
+      !this.ballCarrier ||
+      this.ballCarrier.team !== 'rival' ||
+      this.ballCarrier.role === 'POR' ||
+      this.ballCarrier.isStunned(now)
+    ) {
+      return;
+    }
+
+    const carrier = this.ballCarrier;
+
+    // 1. Si llega al área rival, dispara a portería
+    if (carrier.y >= PITCH_BOTTOM - RIVAL_SHOT_ZONE_DEPTH && !this.blueKeeper.isImmune(now)) {
+      this.startRivalShotDuel(carrier, this.blueKeeper);
+      return;
+    }
+
+    if (now < this.rivalAiCooldownUntil) {
+      return;
+    }
+
+    // 2. Si pasa el mediocampo y tiene un Tiro Lejano [L] pagable, puede disparar desde lejos
+    if (carrier.y >= PITCH_CY - 40 && !this.blueKeeper.isImmune(now)) {
+      const longShots = getAffordableLongShots(carrier.profile);
+      if (longShots.length > 0 && Math.random() < 0.28) {
+        this.rivalAiCooldownUntil = now + 1800;
+        this.startRivalShotDuel(carrier, this.blueKeeper, longShots[0]);
+        return;
+      }
+    }
+
+    // 3. Buscar pase a un compañero desmarcado hacia delante o bandas (especialmente si hay presión azul)
+    let closestBlueAhead = Number.POSITIVE_INFINITY;
+    for (const blue of this.bluePlayers) {
+      if (blue.role === 'POR' || blue.isStunned(now)) continue;
+      if (blue.y < carrier.y - 30) continue;
+      const d = distanceBetween({ x: carrier.x, y: carrier.y }, { x: blue.x, y: blue.y });
+      if (d < closestBlueAhead) closestBlueAhead = d;
+    }
+
+    const underPressure = closestBlueAhead < 165;
+    if (!underPressure && Math.random() > 0.35) {
+      this.rivalAiCooldownUntil = now + 700;
+      return;
+    }
+
+    let bestMate: PlayerEntity | null = null;
+    let bestScore = -Number.POSITIVE_INFINITY;
+    for (const mate of this.redPlayers) {
+      if (mate === carrier || mate.role === 'POR' || mate.isStunned(now)) continue;
+      const dist = distanceBetween({ x: carrier.x, y: carrier.y }, { x: mate.x, y: mate.y });
+      if (dist < 110 || dist > MAX_PASS_RANGE + 20) continue;
+      const forwardGain = mate.y - carrier.y;
+      if (forwardGain < -35) continue;
+
+      let minBlueToMate = Number.POSITIVE_INFINITY;
+      for (const blue of this.bluePlayers) {
+        if (blue.role === 'POR') continue;
+        const db = distanceBetween({ x: mate.x, y: mate.y }, { x: blue.x, y: blue.y });
+        if (db < minBlueToMate) minBlueToMate = db;
+      }
+      if (minBlueToMate < 72) continue;
+
+      const score = forwardGain * 1.15 + Math.min(minBlueToMate, 220) * 0.9 - Math.abs(dist - 220) * 0.2;
+      if (score > bestScore) {
+        bestScore = score;
+        bestMate = mate;
+      }
+    }
+
+    if (bestMate) {
+      this.rivalAiCooldownUntil = now + 1150;
+      this.launchGroundPass(
+        carrier,
+        { x: bestMate.x, y: bestMate.y },
+        now,
+        true,
+        MAX_PASS_RANGE + 20,
+        bestMate,
+      );
+    } else {
+      this.rivalAiCooldownUntil = now + 650;
+    }
   }
 
   private checkDuelTrigger(now: number): void {
@@ -1067,6 +1246,29 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private completeFieldDuel(
+    attacker: PlayerEntity,
+    defender: PlayerEntity,
+    attackerChoice: DuelChoice,
+    defenderChoice: DuelChoice,
+    userRole: 'attacker' | 'defender',
+  ): void {
+    const runFieldDuelSequence = async (): Promise<void> => {
+      if (attackerChoice.action === 'SUPERTECNICA' && attackerChoice.hissatsu) {
+        await this.playTechCutscene(attacker, attackerChoice.hissatsu, defender);
+      }
+      if (this.isSceneShutdown) return;
+      if (defenderChoice.action === 'SUPERTECNICA' && defenderChoice.hissatsu) {
+        await this.playTechCutscene(defender, defenderChoice.hissatsu, attacker);
+      }
+      if (this.isSceneShutdown) return;
+
+      this.resolveAndShowFieldDuel(attacker, defender, attackerChoice, defenderChoice, userRole);
+    };
+
+    void runFieldDuelSequence();
+  }
+
+  private resolveAndShowFieldDuel(
     attacker: PlayerEntity,
     defender: PlayerEntity,
     attackerChoice: DuelChoice,
@@ -1241,6 +1443,109 @@ export class MatchScene extends Phaser.Scene {
     return bestDefender;
   }
 
+  private async playTechCutscene(
+    actor: PlayerEntity,
+    tech?: Hissatsu,
+    opponent?: PlayerEntity,
+  ): Promise<void> {
+    if (!this.cutsceneOverlay || !tech) {
+      return;
+    }
+    const animBaseId = tech.animBaseId ?? null;
+    if (!animBaseId && tech.romId === undefined) {
+      return;
+    }
+
+    this.duelOverlay?.close();
+    await this.cutsceneOverlay.play({
+      animBaseId,
+      hissatsuRomId: tech.romId,
+      title: getHissatsuDisplayName(tech),
+      actorName: actor.playerName,
+      actorRomId: actor.profile.romId,
+      actorKit: actor.team === 'player' ? 'home' : 'away',
+      opponentRomId: opponent?.profile.romId,
+      opponentKit: opponent ? (opponent.team === 'player' ? 'home' : 'away') : undefined,
+      elementLabel: tech.element,
+    });
+  }
+
+  private async maybePlayHissatsuCutscene(
+    shooter: PlayerEntity,
+    choice: ShotChoice,
+  ): Promise<void> {
+    if (!choice.isHissatsu || !choice.hissatsu) {
+      return;
+    }
+    await this.playTechCutscene(shooter, choice.hissatsu);
+  }
+
+  private animateShotFlight(
+    fromPos: Vec2,
+    toPos: Vec2,
+    choice: ShotChoice,
+    onArrive: () => void,
+  ): void {
+    const dist = distanceBetween(fromPos, toPos);
+    const isHissatsu = Boolean(choice.isHissatsu && choice.hissatsu);
+    const isFire = choice.hissatsu?.element === 'FUEGO';
+    const durationMs = clamp(Math.round(dist * (isHissatsu ? 0.56 : 0.48)), 280, 740);
+    const trailColor = isFire ? 0xf97316 : isHissatsu ? 0x38bdf8 : 0xe2e8f0;
+
+    this.ball.setPosition(fromPos.x, fromPos.y);
+    this.shotTrailGraphics.clear();
+    const state = { t: 0 };
+
+    const cam = this.cameras.main;
+    const halfViewW = cam.width / (2 * cam.zoom);
+    const halfViewH = cam.height / (2 * cam.zoom);
+
+    this.tweens.add({
+      targets: state,
+      t: 1,
+      duration: durationMs,
+      ease: 'Quad.easeOut',
+      onUpdate: () => {
+        if (this.isSceneShutdown) {
+          return;
+        }
+        const x = Phaser.Math.Linear(fromPos.x, toPos.x, state.t);
+        const y = Phaser.Math.Linear(fromPos.y, toPos.y, state.t);
+        this.ball.setPosition(x, y);
+        this.ball.setDepth(28);
+        this.ballGraphic.rotation += 0.42;
+
+        // Estela ligera en un solo objeto Graphics (0 creación de partículas ni tweens por frame)
+        const tailT = Math.max(0, state.t - 0.18);
+        const tailX = Phaser.Math.Linear(fromPos.x, toPos.x, tailT);
+        const tailY = Phaser.Math.Linear(fromPos.y, toPos.y, tailT);
+        this.shotTrailGraphics.clear();
+        this.shotTrailGraphics.lineStyle(isHissatsu ? 12 : 6, trailColor, isHissatsu ? 0.45 : 0.3);
+        this.shotTrailGraphics.beginPath();
+        this.shotTrailGraphics.moveTo(tailX, tailY);
+        this.shotTrailGraphics.lineTo(x, y);
+        this.shotTrailGraphics.strokePath();
+        if (isHissatsu) {
+          this.shotTrailGraphics.fillStyle(0xfef08a, 0.72);
+          this.shotTrailGraphics.fillCircle(x, y, 10);
+        }
+
+        const cx = clamp(x, halfViewW, Math.max(halfViewW, VERTICAL_PITCH.worldWidth - halfViewW));
+        const cy = clamp(y, halfViewH, Math.max(halfViewH, VERTICAL_PITCH.worldHeight - halfViewH));
+        cam.centerOn(
+          Phaser.Math.Linear(cam.midPoint.x, cx, 0.28),
+          Phaser.Math.Linear(cam.midPoint.y, cy, 0.28),
+        );
+      },
+      onComplete: () => {
+        this.shotTrailGraphics.clear();
+        if (!this.isSceneShutdown) {
+          onArrive();
+        }
+      },
+    });
+  }
+
   private startPlayerShotDuel(
     shooter: PlayerEntity,
     keeper: PlayerEntity,
@@ -1285,95 +1590,122 @@ export class MatchScene extends Phaser.Scene {
           return;
         }
 
-        const rivalBlocker = this.findDefenderInShotCone(
-          shooterPos,
-          topGoalPos,
-          this.redPlayers,
-          this.time.now,
-        );
+        const runShotSequence = async (): Promise<void> => {
+          // 1. Cinemática 3D real si la técnica tiene carpeta en /assets/ie2/cutscenes/<animBaseId>/
+          await this.maybePlayHissatsuCutscene(shooter, shooterChoice);
+          if (this.isSceneShutdown) {
+            return;
+          }
 
-        const proceedToKeeper = (options: ShotDuelOptions = {}): void => {
-          const keeperChoice = chooseKeeperAction(keeper.profile, shooterChoice.isHissatsu);
-          this.completeShotDuel(
-            shooter,
-            keeper,
-            shooterChoice,
-            keeperChoice,
-            distanceToGoal,
-            true,
-            options,
+          this.duelOverlay?.close();
+          const rivalBlocker = this.findDefenderInShotCone(
+            shooterPos,
+            topGoalPos,
+            this.redPlayers,
+            this.time.now,
           );
+
+          const proceedToKeeper = (fromFlight: Vec2, options: ShotDuelOptions = {}): void => {
+            this.animateShotFlight(fromFlight, topGoalPos, shooterChoice, () => {
+              const keeperChoice = chooseKeeperAction(keeper.profile, shooterChoice.isHissatsu);
+              this.completeShotDuel(
+                shooter,
+                keeper,
+                shooterChoice,
+                keeperChoice,
+                distanceToGoal,
+                true,
+                options,
+              );
+            });
+          };
+
+          if (rivalBlocker && this.duelOverlay) {
+            const blockerPos: Vec2 = { x: rivalBlocker.x, y: rivalBlocker.y };
+            this.animateShotFlight(shooterPos, blockerPos, shooterChoice, () => {
+              const shotElement =
+                shooterChoice.isHissatsu && shooterChoice.hissatsu
+                  ? shooterChoice.hissatsu.element
+                  : shooter.profile.element;
+              const incomingPower = calculateShotPower(
+                shooter.profile,
+                keeper.profile.element,
+                distanceToGoal,
+                shooterChoice.isHissatsu ? shooterChoice.hissatsu : undefined,
+              );
+              const aiBlockChoice = chooseAiShotBlockAction(
+                rivalBlocker.profile,
+                shooterChoice.isHissatsu,
+              );
+              const finishAiBlock = async (): Promise<void> => {
+                if (aiBlockChoice.isHissatsu && aiBlockChoice.hissatsu) {
+                  await this.playTechCutscene(rivalBlocker, aiBlockChoice.hissatsu, shooter);
+                }
+                if (this.isSceneShutdown) return;
+
+                const blockResult = resolveShotBlock(
+                  rivalBlocker.profile,
+                  shotElement,
+                  incomingPower,
+                  aiBlockChoice,
+                );
+                applyShotBlockResourceCosts(rivalBlocker.profile, blockResult);
+
+                this.topHud?.setStatus(blockResult.summaryText);
+                this.duelOverlay?.showShotBlockResult(
+                  rivalBlocker.profile,
+                  shooter.profile,
+                  blockResult,
+                  SHOT_BLOCK_RESULT_DISPLAY_MS,
+                  () => {
+                    if (blockResult.blockedCompletely) {
+                      shooter.profile.stats.pe = Math.max(0, shooter.profile.stats.pe - 10);
+                      if (shooterChoice.isHissatsu && shooterChoice.hissatsu) {
+                        shooter.profile.stats.pt = Math.max(
+                          0,
+                          shooter.profile.stats.pt - shooterChoice.hissatsu.ptCost,
+                        );
+                        const usage = this.recordPlayerHissatsuUse(shooter, shooterChoice.hissatsu);
+                        if (usage.evolved) {
+                          this.topHud?.showEvolutionNotice(usage);
+                        }
+                      }
+                      this.shotConeGraphics.clear();
+                      this.topHud?.hideDuel();
+                      const resumeNow = this.time.now;
+                      shooter.applyStun(resumeNow, LOSER_STUN_MS);
+                      rivalBlocker.grantImmunity(resumeNow, WINNER_IMMUNITY_MS);
+                      this.assignBallCarrier(rivalBlocker, resumeNow);
+                      this.isDuelActive = false;
+                      return;
+                    }
+                    proceedToKeeper(blockerPos, {
+                      powerReduction: blockResult.powerReduction,
+                      blockerShortName: rivalBlocker.shortName,
+                      isLongShot: Boolean(shooterChoice.hissatsu?.isLongShot),
+                    });
+                  },
+                );
+              };
+              void finishAiBlock();
+            });
+            return;
+          }
+
+          proceedToKeeper(shooterPos, { isLongShot: Boolean(shooterChoice.hissatsu?.isLongShot) });
         };
 
-        if (rivalBlocker && this.duelOverlay) {
-          const shotElement =
-            shooterChoice.isHissatsu && shooterChoice.hissatsu
-              ? shooterChoice.hissatsu.element
-              : shooter.profile.element;
-          const incomingPower = calculateShotPower(
-            shooter.profile,
-            keeper.profile.element,
-            distanceToGoal,
-            shooterChoice.isHissatsu ? shooterChoice.hissatsu : undefined,
-          );
-          const aiBlockChoice = chooseAiShotBlockAction(
-            rivalBlocker.profile,
-            shooterChoice.isHissatsu,
-          );
-          const blockResult = resolveShotBlock(
-            rivalBlocker.profile,
-            shotElement,
-            incomingPower,
-            aiBlockChoice,
-          );
-          applyShotBlockResourceCosts(rivalBlocker.profile, blockResult);
-
-          this.topHud?.setStatus(blockResult.summaryText);
-          this.duelOverlay.showShotBlockResult(
-            rivalBlocker.profile,
-            shooter.profile,
-            blockResult,
-            SHOT_BLOCK_RESULT_DISPLAY_MS,
-            () => {
-              if (blockResult.blockedCompletely) {
-                // Si el defensa rival bloquea por completo, cobrar PT/usos al tirador y dar posesión al bloqueo
-                shooter.profile.stats.pe = Math.max(0, shooter.profile.stats.pe - 10);
-                if (shooterChoice.isHissatsu && shooterChoice.hissatsu) {
-                  shooter.profile.stats.pt = Math.max(
-                    0,
-                    shooter.profile.stats.pt - shooterChoice.hissatsu.ptCost,
-                  );
-                  const usage = this.recordPlayerHissatsuUse(shooter, shooterChoice.hissatsu);
-                  if (usage.evolved) {
-                    this.topHud?.showEvolutionNotice(usage);
-                  }
-                }
-                this.shotConeGraphics.clear();
-                this.topHud?.hideDuel();
-                const resumeNow = this.time.now;
-                shooter.applyStun(resumeNow, LOSER_STUN_MS);
-                rivalBlocker.grantImmunity(resumeNow, WINNER_IMMUNITY_MS);
-                this.assignBallCarrier(rivalBlocker, resumeNow);
-                this.isDuelActive = false;
-                return;
-              }
-              proceedToKeeper({
-                powerReduction: blockResult.powerReduction,
-                blockerShortName: rivalBlocker.shortName,
-                isLongShot: Boolean(shooterChoice.hissatsu?.isLongShot),
-              });
-            },
-          );
-          return;
-        }
-
-        proceedToKeeper({ isLongShot: Boolean(shooterChoice.hissatsu?.isLongShot) });
+        void runShotSequence();
       },
       { longShotOnly },
     );
   }
 
-  private startRivalShotDuel(shooter: PlayerEntity, keeper: PlayerEntity): void {
+  private startRivalShotDuel(
+    shooter: PlayerEntity,
+    keeper: PlayerEntity,
+    forcedHissatsu?: ShotChoice['hissatsu'],
+  ): void {
     this.pauseForDuel();
 
     const shooterPos: Vec2 = { x: shooter.x, y: shooter.y };
@@ -1384,14 +1716,17 @@ export class MatchScene extends Phaser.Scene {
       (h) => h.type === 'TIRO' && shooter.profile.stats.pt >= h.ptCost,
     );
     const strongestShot =
-      rivalShotTechs.length > 0
+      forcedHissatsu ??
+      (rivalShotTechs.length > 0
         ? rivalShotTechs.reduce((best, cur) => (cur.basePower > best.basePower ? cur : best))
-        : undefined;
+        : undefined);
 
     const shooterChoice: ShotChoice =
-      strongestShot && Math.random() < 0.68
-        ? { isHissatsu: true, hissatsu: strongestShot }
-        : { isHissatsu: false };
+      forcedHissatsu
+        ? { isHissatsu: true, hissatsu: forcedHissatsu }
+        : strongestShot && Math.random() < 0.68
+          ? { isHissatsu: true, hissatsu: strongestShot }
+          : { isHissatsu: false };
 
     const shotLabel =
       shooterChoice.isHissatsu && shooterChoice.hissatsu
@@ -1401,138 +1736,187 @@ export class MatchScene extends Phaser.Scene {
     // Dibujar cono azul desde el tirador rival hasta nuestra portería
     this.drawShotBlockCone(shooterPos, bottomGoalPos);
 
-    const openManualKeeper = (options: ShotDuelOptions = {}): void => {
-      this.topHud?.showDuel(
-        keeper.profile,
-        shooter.profile,
-        `¡Tiro rival! ${shooter.playerName} dispara (${shotLabel}). ¡Elige la parada de ${keeper.shortName}!`,
-        'PORTERO',
-        'TIRADOR',
-      );
-
-      if (!this.duelOverlay) {
-        const fallbackKeeperChoice = chooseKeeperAction(keeper.profile, shooterChoice.isHissatsu);
-        this.completeShotDuel(
-          shooter,
-          keeper,
-          shooterChoice,
-          fallbackKeeperChoice,
-          distanceToGoal,
-          false,
-          options,
+    const openManualKeeper = (fromFlight: Vec2, options: ShotDuelOptions = {}): void => {
+      this.animateShotFlight(fromFlight, bottomGoalPos, shooterChoice, () => {
+        this.topHud?.showDuel(
+          keeper.profile,
+          shooter.profile,
+          `¡Tiro rival! ${shooter.playerName} dispara (${shotLabel}). ¡Elige la parada de ${keeper.shortName}!`,
+          'PORTERO',
+          'TIRADOR',
         );
-        return;
-      }
 
-      // Control manual total del portero del jugador
-      this.duelOverlay.openKeeperMenu(
-        keeper.profile,
-        shooter.profile,
-        shooterChoice,
-        (keeperChoice) => {
+        if (!this.duelOverlay) {
+          const fallbackKeeperChoice = chooseKeeperAction(keeper.profile, shooterChoice.isHissatsu);
           this.completeShotDuel(
             shooter,
             keeper,
             shooterChoice,
-            keeperChoice,
+            fallbackKeeperChoice,
             distanceToGoal,
             false,
             options,
           );
-        },
-      );
+          return;
+        }
+
+        // Control manual total del portero del jugador
+        this.duelOverlay.openKeeperMenu(
+          keeper.profile,
+          shooter.profile,
+          shooterChoice,
+          (keeperChoice) => {
+            this.completeShotDuel(
+              shooter,
+              keeper,
+              shooterChoice,
+              keeperChoice,
+              distanceToGoal,
+              false,
+              options,
+            );
+          },
+        );
+      });
     };
 
-    // Comprobar si uno de nuestros defensas está dentro del cono azul para interceptar/bloquear
-    const blueBlocker = this.findDefenderInShotCone(
-      shooterPos,
-      bottomGoalPos,
-      this.bluePlayers,
-      this.time.now,
-    );
+    const runRivalShot = async (): Promise<void> => {
+      await this.maybePlayHissatsuCutscene(shooter, shooterChoice);
+      if (this.isSceneShutdown) {
+        return;
+      }
 
-    if (blueBlocker && this.duelOverlay) {
-      this.topHud?.showDuel(
-        blueBlocker.profile,
-        shooter.profile,
-        `¡Cono de bloqueo! ${blueBlocker.playerName} puede interceptar el tiro de ${shooter.shortName}.`,
-        'BLOQUEO',
-        'TIRADOR',
+      const blueBlocker = this.findDefenderInShotCone(
+        shooterPos,
+        bottomGoalPos,
+        this.bluePlayers,
+        this.time.now,
       );
 
-      this.duelOverlay.openShotBlockMenu(
-        blueBlocker.profile,
-        shooter.profile,
-        shooterChoice,
-        (blockChoice) => {
-          if (!blockChoice) {
-            openManualKeeper();
-            return;
-          }
-
-          const shotElement =
-            shooterChoice.isHissatsu && shooterChoice.hissatsu
-              ? shooterChoice.hissatsu.element
-              : shooter.profile.element;
-          const incomingPower = calculateShotPower(
-            shooter.profile,
-            keeper.profile.element,
-            distanceToGoal,
-            shooterChoice.isHissatsu ? shooterChoice.hissatsu : undefined,
-          );
-          const blockResult = resolveShotBlock(
-            blueBlocker.profile,
-            shotElement,
-            incomingPower,
-            blockChoice,
-          );
-          applyShotBlockResourceCosts(blueBlocker.profile, blockResult);
-
-          const usageResults: HissatsuUseResult[] = [];
-          if (blockChoice.isHissatsu && blockChoice.hissatsu) {
-            const usage = this.recordPlayerHissatsuUse(blueBlocker, blockChoice.hissatsu);
-            usageResults.push(usage);
-            if (usage.evolved) {
-              this.topHud?.showEvolutionNotice(usage);
-            }
-          }
-
-          this.topHud?.updateDuelStats(blueBlocker.profile, shooter.profile, 'BLOQUEO', 'TIRADOR');
-          this.topHud?.setStatus(blockResult.summaryText);
-
-          this.duelOverlay?.showShotBlockResult(
+      if (blueBlocker && this.duelOverlay) {
+        const blockerPos: Vec2 = { x: blueBlocker.x, y: blueBlocker.y };
+        this.animateShotFlight(shooterPos, blockerPos, shooterChoice, () => {
+          this.topHud?.showDuel(
             blueBlocker.profile,
             shooter.profile,
-            blockResult,
-            SHOT_BLOCK_RESULT_DISPLAY_MS,
-            () => {
-              if (blockResult.blockedCompletely) {
-                this.shotConeGraphics.clear();
-                this.topHud?.hideDuel();
-                const resumeNow = this.time.now;
-                shooter.clearManualPath();
-                shooter.applyStun(resumeNow, LOSER_STUN_MS);
-                blueBlocker.grantImmunity(resumeNow, WINNER_IMMUNITY_MS);
-                this.assignBallCarrier(blueBlocker, resumeNow);
-                this.isDuelActive = false;
+            `¡Cono de bloqueo! ${blueBlocker.playerName} puede interceptar el tiro de ${shooter.shortName}.`,
+            'BLOQUEO',
+            'TIRADOR',
+          );
+
+          this.duelOverlay?.openShotBlockMenu(
+            blueBlocker.profile,
+            shooter.profile,
+            shooterChoice,
+            (blockChoice) => {
+              if (!blockChoice) {
+                openManualKeeper(blockerPos);
                 return;
               }
-              openManualKeeper({
-                powerReduction: blockResult.powerReduction,
-                blockerShortName: blueBlocker.shortName,
-              });
-            },
-            usageResults,
-          );
-        },
-      );
-      return;
-    }
 
-    openManualKeeper();
+              const finishBlueBlock = async (): Promise<void> => {
+                if (blockChoice.isHissatsu && blockChoice.hissatsu) {
+                  await this.playTechCutscene(blueBlocker, blockChoice.hissatsu, shooter);
+                }
+                if (this.isSceneShutdown) return;
+
+                const shotElement =
+                  shooterChoice.isHissatsu && shooterChoice.hissatsu
+                    ? shooterChoice.hissatsu.element
+                    : shooter.profile.element;
+                const incomingPower = calculateShotPower(
+                  shooter.profile,
+                  keeper.profile.element,
+                  distanceToGoal,
+                  shooterChoice.isHissatsu ? shooterChoice.hissatsu : undefined,
+                );
+                const blockResult = resolveShotBlock(
+                  blueBlocker.profile,
+                  shotElement,
+                  incomingPower,
+                  blockChoice,
+                );
+                applyShotBlockResourceCosts(blueBlocker.profile, blockResult);
+
+                const usageResults: HissatsuUseResult[] = [];
+                if (blockChoice.isHissatsu && blockChoice.hissatsu) {
+                  const usage = this.recordPlayerHissatsuUse(blueBlocker, blockChoice.hissatsu);
+                  usageResults.push(usage);
+                  if (usage.evolved) {
+                    this.topHud?.showEvolutionNotice(usage);
+                  }
+                }
+
+                this.topHud?.updateDuelStats(blueBlocker.profile, shooter.profile, 'BLOQUEO', 'TIRADOR');
+                this.topHud?.setStatus(blockResult.summaryText);
+
+                this.duelOverlay?.showShotBlockResult(
+                  blueBlocker.profile,
+                  shooter.profile,
+                  blockResult,
+                  SHOT_BLOCK_RESULT_DISPLAY_MS,
+                  () => {
+                    if (blockResult.blockedCompletely) {
+                      this.shotConeGraphics.clear();
+                      this.topHud?.hideDuel();
+                      const resumeNow = this.time.now;
+                      shooter.clearManualPath();
+                      shooter.applyStun(resumeNow, LOSER_STUN_MS);
+                      blueBlocker.grantImmunity(resumeNow, WINNER_IMMUNITY_MS);
+                      this.assignBallCarrier(blueBlocker, resumeNow);
+                      this.isDuelActive = false;
+                      return;
+                    }
+                    openManualKeeper(blockerPos, {
+                      powerReduction: blockResult.powerReduction,
+                      blockerShortName: blueBlocker.shortName,
+                    });
+                  },
+                  usageResults,
+                );
+              };
+              void finishBlueBlock();
+            },
+          );
+        });
+        return;
+      }
+
+      openManualKeeper(shooterPos, { isLongShot: Boolean(shooterChoice.hissatsu?.isLongShot) });
+    };
+
+    void runRivalShot();
   }
 
   private completeShotDuel(
+    shooter: PlayerEntity,
+    keeper: PlayerEntity,
+    shooterChoice: ShotChoice,
+    keeperChoice: ShotChoice,
+    distanceToGoal: number,
+    isPlayerShooting: boolean,
+    options: ShotDuelOptions = {},
+  ): void {
+    const runKeeperAndResolve = async (): Promise<void> => {
+      if (keeperChoice.isHissatsu && keeperChoice.hissatsu) {
+        await this.playTechCutscene(keeper, keeperChoice.hissatsu);
+      }
+      if (this.isSceneShutdown) return;
+
+      this.resolveAndShowShotDuel(
+        shooter,
+        keeper,
+        shooterChoice,
+        keeperChoice,
+        distanceToGoal,
+        isPlayerShooting,
+        options,
+      );
+    };
+    void runKeeperAndResolve();
+  }
+
+  private resolveAndShowShotDuel(
     shooter: PlayerEntity,
     keeper: PlayerEntity,
     shooterChoice: ShotChoice,
@@ -1767,6 +2151,9 @@ export class MatchScene extends Phaser.Scene {
     this.blueBench[benchIndex] = swappedOutBlueprint;
     this.activeMatchSetup.blueSquad[starterIndex] = newBlueprint;
     this.allPlayers = [...this.bluePlayers, ...this.redPlayers];
+    if (newBlueprint.romId !== undefined) {
+      this.participatedBlueRomIds.add(newBlueprint.romId);
+    }
 
     if (this.blueKeeper === outEntity) {
       this.blueKeeper = newEntity;
@@ -1921,6 +2308,7 @@ export class MatchScene extends Phaser.Scene {
     this.ballVx = 0;
     this.ballVy = 0;
     this.lastPasser = null;
+    this.intendedPassReceiver = null;
     this.gkPassScheduledAt = null;
     this.ball.setPosition(PITCH_CX, PITCH_CY);
 
@@ -1928,14 +2316,18 @@ export class MatchScene extends Phaser.Scene {
       redKicker.grantImmunity(now, 1400);
       this.assignBallCarrier(redKicker, now);
       this.setSelectedPlayer(blueKicker);
+      this.isFreeCameraActive = false;
+      this.topHud?.setFreeCameraActive(false);
+      this.cameras.main.stopFollow();
       this.cameras.main.centerOn(PITCH_CX, PITCH_CY);
-      this.setCameraFollowTarget(redKicker);
     } else if (blueKicker) {
       blueKicker.grantImmunity(now, 1400);
       this.assignBallCarrier(blueKicker, now);
       this.setSelectedPlayer(blueKicker);
+      this.isFreeCameraActive = false;
+      this.topHud?.setFreeCameraActive(false);
+      this.cameras.main.stopFollow();
       this.cameras.main.centerOn(PITCH_CX, PITCH_CY);
-      this.setCameraFollowTarget(blueKicker);
     }
   }
 
@@ -2022,7 +2414,6 @@ export class MatchScene extends Phaser.Scene {
         this.isFreeCameraDragging = true;
         this.isFreeCameraActive = true;
         this.cameras.main.stopFollow();
-        this.cameraTarget = null;
         this.cameraPanLastScreen = { x: pointer.x, y: pointer.y };
         this.topHud?.setFreeCameraActive(true);
         return;
@@ -2211,6 +2602,7 @@ export class MatchScene extends Phaser.Scene {
           now,
           resolved.snappedTeammate !== null,
           MAX_PASS_RANGE,
+          resolved.snappedTeammate,
         );
       }
     };
@@ -2260,6 +2652,7 @@ export class MatchScene extends Phaser.Scene {
     now: number,
     snappedToTeammate: boolean,
     maxRange: number,
+    receiver: PlayerEntity | null = null,
   ): void {
     const dx = targetPoint.x - this.ball.x;
     const dy = targetPoint.y - this.ball.y;
@@ -2273,19 +2666,21 @@ export class MatchScene extends Phaser.Scene {
     passer.facingX = dirX;
     passer.facingY = dirY;
 
-    // Capar la fuerza máxima del pase a maxRange (420px para pases de campo)
+    // Pase raso ágil y continuo (sin sensación de frenazo ni micro-parón)
     const effectiveDist = Math.min(rawDist, maxRange);
     const passSpeed = clamp(
-      effectiveDist * BALL_FRICTION_RATE + 14,
-      220,
-      maxRange * BALL_FRICTION_RATE + 14,
+      effectiveDist * BALL_FRICTION_RATE + 170,
+      360,
+      maxRange * BALL_FRICTION_RATE + 210,
     );
 
     this.ballVx = dirX * passSpeed;
     this.ballVy = dirY * passSpeed;
     this.ballCarrier = null;
     this.lastPasser = passer;
-    this.passIgnoreUntil = now + 260;
+    this.intendedPassReceiver = receiver;
+    this.passIgnoreUntil = now + 220;
+    this.syncLongShotHudState();
 
     const landingPoint: Vec2 = {
       x: this.ball.x + dirX * effectiveDist,
@@ -2482,23 +2877,26 @@ export class MatchScene extends Phaser.Scene {
     this.ball.setDepth(20 + this.ball.y * 0.01 + 0.05);
   }
 
-  private updateCameraFollow(): void {
+  private updateCameraFollow(deltaSeconds: number, now: number): void {
     if (this.isFreeCameraActive) {
       return;
     }
 
-    if (this.ballCarrier !== null) {
-      this.setCameraFollowTarget(this.ballCarrier);
-      return;
-    }
+    const cam = this.cameras.main;
+    const focusX = this.ballCarrier ? this.ballCarrier.x : this.ball.x;
+    const focusY = this.ballCarrier ? this.ballCarrier.y : this.ball.y;
 
-    const ballSpeed = Math.hypot(this.ballVx, this.ballVy);
-    if (ballSpeed > 12) {
-      this.setCameraFollowTarget(this.ball);
-      return;
-    }
+    const halfViewW = cam.width / (2 * cam.zoom);
+    const halfViewH = cam.height / (2 * cam.zoom);
+    const targetX = clamp(focusX, halfViewW, Math.max(halfViewW, VERTICAL_PITCH.worldWidth - halfViewW));
+    const targetY = clamp(focusY, halfViewH, Math.max(halfViewH, VERTICAL_PITCH.worldHeight - halfViewH));
 
-    this.setCameraFollowTarget(this.selectedPlayer);
+    // Seguimiento exponencial continuo (sin saltos al pasar el balón y fijo al pulsar Centrar cámara)
+    const followRate = now < this.cameraSnapUntil ? 16 : 7.5;
+    const alpha = 1 - Math.exp(-followRate * Math.max(deltaSeconds, 0.008));
+    const nextX = Phaser.Math.Linear(cam.midPoint.x, targetX, alpha);
+    const nextY = Phaser.Math.Linear(cam.midPoint.y, targetY, alpha);
+    cam.centerOn(nextX, nextY);
   }
 
   private handleScaleResize(gameSize: Phaser.Structs.Size): void {
@@ -2514,15 +2912,6 @@ export class MatchScene extends Phaser.Scene {
     const minZoomForHeight = viewportHeight / VERTICAL_PITCH.worldHeight;
     const zoom = Math.max(BASE_CAMERA_ZOOM, minZoomForWidth, minZoomForHeight);
     this.cameras.main.setZoom(zoom);
-  }
-
-  private setCameraFollowTarget(target: Phaser.GameObjects.GameObject): void {
-    if (this.cameraTarget === target) {
-      return;
-    }
-
-    this.cameraTarget = target;
-    this.cameras.main.startFollow(target, true, 0.1, 0.1);
   }
 
   private renderRouteLines(): void {
@@ -2628,7 +3017,11 @@ export class MatchScene extends Phaser.Scene {
       return;
     }
 
-    const rewardPoints = this.onMatchFinishedCallback?.(this.homeScore, this.awayScore) ?? 0;
+    const outcome = this.onMatchFinishedCallback?.(
+      this.homeScore,
+      this.awayScore,
+      Array.from(this.participatedBlueRomIds),
+    );
     this.topHud?.setStatus(`¡Final del partido! ${homeName} ${this.homeScore} - ${this.awayScore} ${awayName}`);
     this.duelOverlay?.showFullTimeScreen(
       homeName,
@@ -2644,7 +3037,9 @@ export class MatchScene extends Phaser.Scene {
         }
       },
       {
-        rewardPoints,
+        rewardPoints: outcome?.rewardPoints ?? 0,
+        expPerPlayer: outcome?.expPerPlayer ?? 0,
+        leveledUpCount: outcome?.leveledUpRomIds.length ?? 0,
         onReturnToMenu: this.onReturnToMenuCallback ?? undefined,
       },
     );

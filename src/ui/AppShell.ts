@@ -1,11 +1,18 @@
 import {
+  EXP_PER_LEVEL,
+  HISSATSU_UNLOCK_COST,
+  MAX_EXTRA_HISSATSU_SLOTS,
+  ROLE_KEY_STATS,
+  STAT_TRADEOFF_PAIR,
+  TRAINABLE_STAT_DESCRIPTIONS,
   TRAINABLE_STAT_KEYS,
   TRAINABLE_STAT_LABELS,
+  getDefaultTradeoffPair,
   sumTrainingAlloc,
 } from '../core/accountStore';
 import type { AccountStore, TrainableStatKey, UserAccountProfile } from '../core/accountStore';
 import { getEffectiveHissatsuPower } from '../core/duelEngine';
-import type { Element, PlayerRole } from '../core/duelEngine';
+import type { Element, HissatsuType, PlayerRole } from '../core/duelEngine';
 import { defaultHissatsuProgress } from '../core/hissatsuProgress';
 import {
   buildPlayerProfileFromRom,
@@ -84,8 +91,17 @@ export class AppShell {
   private squadFeedback = '';
 
   // Estado de pestañas Supertécnicas y Entrenamiento
+  private hissatsuSquadIndex: number | null = null;
   private selectedHissatsuPlayerRomId: number | null = null;
+  private editingExtraHissatsuSlot: number | null = null;
+  private hissatsuSearchQuery = '';
+  private hissatsuTypeFilter: 'ALL' | HissatsuType = 'ALL';
+  private hissatsuFeedback = '';
+
+  private trainingSquadIndex: number | null = null;
   private selectedTrainingPlayerRomId: number | null = null;
+  private pendingTradeoffStat: TrainableStatKey | null = null;
+  private pendingTradeoffDownStat: TrainableStatKey | null = null;
   private trainingFeedback = '';
 
   constructor(
@@ -574,31 +590,76 @@ export class AppShell {
   }
 
   private renderHissatsuTab(account: UserAccountProfile, db: RomDatabase): string {
-    const activeSquad = account.squads[account.selectedSquadIndex] ?? account.squads[0];
+    const squadIdx = this.hissatsuSquadIndex ?? account.selectedSquadIndex;
+    const activeSquad = account.squads[squadIdx] ?? account.squads[0];
     const rosterIds = [...activeSquad.starterRomIds, ...activeSquad.benchRomIds];
     if (
       this.selectedHissatsuPlayerRomId === null ||
       !rosterIds.includes(this.selectedHissatsuPlayerRomId)
     ) {
       this.selectedHissatsuPlayerRomId = rosterIds[0] ?? 1;
+      this.editingExtraHissatsuSlot = null;
     }
 
     const selectedRomPlayer = db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
+    const extraIds = selectedRomPlayer ? this.store.getExtraHissatsu(selectedRomPlayer.romId) : [];
+    const expProg = selectedRomPlayer ? this.store.getPlayerExp(selectedRomPlayer.romId) : { exp: 0, bonusLevels: 0 };
+    const effectiveLv = Math.min(99, activeSquad.level + expProg.bonusLevels);
     const builtProfile = selectedRomPlayer
       ? buildPlayerProfileFromRom(db, selectedRomPlayer, 'blue', {
-          level: activeSquad.level,
+          level: effectiveLv,
           unlockAllMoves: activeSquad.unlockAllMoves,
+          extraCommandIds: extraIds,
           progressManager: defaultHissatsuProgress,
           trainingBonus: this.store.getPlayerTraining(selectedRomPlayer.romId),
         })
       : null;
 
+    const unlockedSet = new Set(this.store.getUnlockedHissatsuIds());
+    const baseCommandSet = new Set(selectedRomPlayer?.learnset.map((l) => l.commandId) ?? []);
+    const q = this.hissatsuSearchQuery.trim().toLowerCase();
+    const pickerList =
+      this.editingExtraHissatsuSlot !== null
+        ? db.hissatsu
+            .filter((h) => {
+              if (h.element === null) return false;
+              if (this.hissatsuTypeFilter !== 'ALL' && h.type !== this.hissatsuTypeFilter) return false;
+              if (q && !h.name.toLowerCase().includes(q)) return false;
+              return true;
+            })
+            .sort((a, b) => {
+              const aUnl = unlockedSet.has(a.romId) ? 1 : 0;
+              const bUnl = unlockedSet.has(b.romId) ? 1 : 0;
+              if (aUnl !== bUnl) return bUnl - aUnl;
+              return b.basePower - a.basePower;
+            })
+            .slice(0, 36)
+        : [];
+
     return `
       <div class="hissatsu-tab" data-role="hissatsu-tab">
         <div class="menu-section-header">
-          <h2>Progreso real de Supertécnicas (${escapeHtml(activeSquad.name)})</h2>
-          <span class="menu-hint">Las técnicas suben automáticamente al alcanzar sus usos exactos de lvup_command.dat.</span>
+          <h2>Supertécnicas y Huecos Extra (Slot ${squadIdx + 1}: ${escapeHtml(activeSquad.name)})</h2>
+          <span class="menu-hint">Evolución real por usos (lvup_command.dat) + ${MAX_EXTRA_HISSATSU_SLOTS} huecos extra personalizables por jugador (${HISSATSU_UNLOCK_COST} pts por manual nuevo).</span>
         </div>
+
+        <div class="squads-slot-tabs" style="margin-bottom:4px;">
+          ${account.squads
+            .map(
+              (s, idx) => `
+              <button
+                type="button"
+                class="menu-pill-btn ${squadIdx === idx ? 'is-active' : ''}"
+                data-hissatsu-squad="${idx}"
+              >
+                Slot ${idx + 1}: ${escapeHtml(s.name)}
+              </button>
+            `,
+            )
+            .join('')}
+        </div>
+
+        ${this.hissatsuFeedback ? `<div class="bench-feedback">${escapeHtml(this.hissatsuFeedback)}</div>` : ''}
 
         <div class="two-col-panel">
           <div class="player-mini-list">
@@ -607,6 +668,7 @@ export class AppShell {
                 const p = db.playersByRomId.get(rid);
                 if (!p) return '';
                 const elMeta = ELEMENT_META[p.element];
+                const exCount = this.store.getExtraHissatsu(rid).length;
                 return `
                   <button
                     type="button"
@@ -620,6 +682,7 @@ export class AppShell {
                         <span class="squad-slot-name">${escapeHtml(p.shortName)}</span>
                         <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
                       </div>
+                      <div class="squad-slot-sub">Huecos extra: ${exCount}/${MAX_EXTRA_HISSATSU_SLOTS}</div>
                     </div>
                   </button>
                 `;
@@ -629,15 +692,103 @@ export class AppShell {
 
           <div class="hissatsu-detail-panel">
             ${
-              builtProfile
+              builtProfile && selectedRomPlayer
                 ? `
                   <div class="detail-player-head">
                     ${renderFaceImg(builtProfile.faceId ?? 1, builtProfile.name, 64)}
                     <div>
                       <h3>${escapeHtml(builtProfile.name)}</h3>
-                      <div class="squad-slot-sub">Nv.${builtProfile.stats.level} · PE ${builtProfile.stats.maxPe} · PT ${builtProfile.stats.maxPt}</div>
+                      <div class="squad-slot-sub">Nv.${builtProfile.stats.level} · PE ${builtProfile.stats.maxPe} · PT ${builtProfile.stats.maxPt} · ${builtProfile.hissatsu.length} técnicas activas</div>
                     </div>
                   </div>
+
+                  <div class="extra-slots-box">
+                    <div class="bench-col-title">Huecos Extra Personalizables (${extraIds.length}/${MAX_EXTRA_HISSATSU_SLOTS})</div>
+                    <div class="extra-slots-row">
+                      ${Array.from({ length: MAX_EXTRA_HISSATSU_SLOTS }, (_, slotIdx) => {
+                        const cid = extraIds[slotIdx];
+                        const romTech = cid !== undefined ? db.hissatsuByRomId.get(cid) : undefined;
+                        const isEditing = this.editingExtraHissatsuSlot === slotIdx;
+                        return `
+                          <div class="extra-slot-card ${isEditing ? 'is-selected' : ''}">
+                            <div class="extra-slot-meta">Hueco Extra #${slotIdx + 1}</div>
+                            <div class="extra-slot-name">${romTech ? escapeHtml(romTech.name) : '<span style="color:#64748b">Vacío</span>'}</div>
+                            <div class="extra-slot-actions">
+                              <button type="button" class="menu-btn menu-btn--small" data-open-extra-slot="${slotIdx}">
+                                ${romTech ? 'Cambiar' : '+ Equipar'}
+                              </button>
+                              ${
+                                romTech
+                                  ? `<button type="button" class="menu-btn menu-btn--small" data-clear-extra-slot="${slotIdx}">Quitar</button>`
+                                  : ''
+                              }
+                            </div>
+                          </div>
+                        `;
+                      }).join('')}
+                    </div>
+
+                    ${
+                      this.editingExtraHissatsuSlot !== null
+                        ? `
+                          <div class="extra-picker-box" data-role="extra-hissatsu-picker">
+                            <div class="picker-filters">
+                              <input
+                                type="search"
+                                class="menu-input"
+                                data-role="hissatsu-search-input"
+                                placeholder="Buscar técnica (ej. Tornado de fuego, El muro...)"
+                                value="${escapeHtml(this.hissatsuSearchQuery)}"
+                              />
+                              <select class="menu-select" data-role="hissatsu-type-filter">
+                                <option value="ALL" ${this.hissatsuTypeFilter === 'ALL' ? 'selected' : ''}>Todos tipos</option>
+                                <option value="TIRO" ${this.hissatsuTypeFilter === 'TIRO' ? 'selected' : ''}>TIRO</option>
+                                <option value="REGATE" ${this.hissatsuTypeFilter === 'REGATE' ? 'selected' : ''}>REGATE</option>
+                                <option value="BLOQUEO" ${this.hissatsuTypeFilter === 'BLOQUEO' ? 'selected' : ''}>BLOQUEO</option>
+                                <option value="PARADA" ${this.hissatsuTypeFilter === 'PARADA' ? 'selected' : ''}>PARADA</option>
+                              </select>
+                              <button type="button" class="menu-btn menu-btn--small" data-action="CLOSE_EXTRA_PICKER">Cerrar</button>
+                            </div>
+                            <div class="extra-picker-list">
+                              ${pickerList
+                                .map((h) => {
+                                  const elMeta = h.element ? ELEMENT_META[h.element] : ELEMENT_META.FUEGO;
+                                  const isBase = baseCommandSet.has(h.romId);
+                                  const isEquippedExtra = extraIds.includes(h.romId);
+                                  const isUnlocked = unlockedSet.has(h.romId);
+                                  const flagHtml = h.isLongShot
+                                    ? '<span class="tech-flag-badge tech-flag-badge--long">L</span>'
+                                    : h.isShotBlock
+                                      ? '<span class="tech-flag-badge tech-flag-badge--block">B</span>'
+                                      : '';
+                                  const btnHtml = isBase
+                                    ? '<span class="sprite-ok-tag">De serie</span>'
+                                    : isEquippedExtra
+                                      ? '<span class="sprite-ok-tag">Equipada</span>'
+                                      : isUnlocked
+                                        ? `<button type="button" class="menu-btn menu-btn--train" data-equip-extra-cmd="${h.romId}">Equipar</button>`
+                                        : `<button type="button" class="menu-btn menu-btn--small" data-unlock-extra-cmd="${h.romId}" ${account.trainingPoints < HISSATSU_UNLOCK_COST ? 'disabled' : ''}>🔓 ${HISSATSU_UNLOCK_COST} pts</button>`;
+                                  return `
+                                    <div class="extra-picker-item">
+                                      <div class="hissatsu-progress-top">
+                                        <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+                                        ${flagHtml}
+                                        <strong>${escapeHtml(h.name)}</strong>
+                                        <span class="bench-role-pill">${h.type}</span>
+                                        <span class="squad-slot-sub">Pot ${h.basePower} · ${h.ptCost} PT</span>
+                                      </div>
+                                      ${btnHtml}
+                                    </div>
+                                  `;
+                                })
+                                .join('')}
+                            </div>
+                          </div>
+                        `
+                        : ''
+                    }
+                  </div>
+
                   <div class="hissatsu-progress-list">
                     ${builtProfile.hissatsu
                       .map((tech) => {
@@ -652,12 +803,22 @@ export class AppShell {
                           : tech.isShotBlock
                             ? '<span class="tech-flag-badge tech-flag-badge--block">B</span>'
                             : '';
+                        const isExtraTag =
+                          tech.romId !== undefined && extraIds.includes(tech.romId)
+                            ? '<span class="sprite-fallback-tag">EXTRA</span>'
+                            : '';
+                        const cutsceneTag =
+                          tech.animBaseId === 100020
+                            ? '<span class="sprite-ok-tag">🎬 3D</span>'
+                            : '';
                         return `
                           <div class="hissatsu-progress-card">
                             <div class="hissatsu-progress-top">
                               <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
                               ${flagHtml}
                               <strong>${escapeHtml(tech.name)}</strong>
+                              ${isExtraTag}
+                              ${cutsceneTag}
                               <span class="bench-role-pill">${tech.type}</span>
                               <span class="duel-tech-cost">${tech.ptCost} PT</span>
                             </div>
@@ -691,31 +852,100 @@ export class AppShell {
   }
 
   private renderTrainingTab(account: UserAccountProfile, db: RomDatabase): string {
-    const activeSquad = account.squads[account.selectedSquadIndex] ?? account.squads[0];
+    const squadIdx = this.trainingSquadIndex ?? account.selectedSquadIndex;
+    const activeSquad = account.squads[squadIdx] ?? account.squads[0];
     const rosterIds = [...activeSquad.starterRomIds, ...activeSquad.benchRomIds];
     if (
       this.selectedTrainingPlayerRomId === null ||
       !rosterIds.includes(this.selectedTrainingPlayerRomId)
     ) {
       this.selectedTrainingPlayerRomId = rosterIds[0] ?? 1;
+      this.pendingTradeoffStat = null;
     }
 
     const romPlayer = db.playersByRomId.get(this.selectedTrainingPlayerRomId);
     const alloc = romPlayer ? this.store.getPlayerTraining(romPlayer.romId) : null;
-    const spent = alloc ? sumTrainingAlloc(alloc) : 0;
-    const freedomLeft = romPlayer ? Math.max(0, romPlayer.freedom - spent) : 0;
+    const spentNet = alloc ? sumTrainingAlloc(alloc) : 0;
+    const freedomLeft = romPlayer ? Math.max(0, romPlayer.freedom - spentNet) : 0;
+    const expProg = romPlayer ? this.store.getPlayerExp(romPlayer.romId) : { exp: 0, bonusLevels: 0 };
+    const effectiveLevel = Math.min(99, activeSquad.level + expProg.bonusLevels);
     const baseStats = romPlayer
-      ? computePlayerStatsAtLevel(romPlayer, activeSquad.level, db.growthCurves)
+      ? computePlayerStatsAtLevel(romPlayer, effectiveLevel, db.growthCurves)
       : null;
+    const keyStats = romPlayer ? new Set(ROLE_KEY_STATS[romPlayer.role]) : new Set<TrainableStatKey>();
+    const hasAnyAlloc = alloc ? TRAINABLE_STAT_KEYS.some((k) => alloc[k] !== 0) : false;
+
+    const tradeoffBanner =
+      romPlayer && this.pendingTradeoffStat
+        ? (() => {
+            const up = this.pendingTradeoffStat;
+            const fixedPair = STAT_TRADEOFF_PAIR[up];
+            const down =
+              fixedPair ??
+              (this.pendingTradeoffDownStat && this.pendingTradeoffDownStat !== up
+                ? this.pendingTradeoffDownStat
+                : getDefaultTradeoffPair(up, romPlayer.role));
+            const customDownPicker =
+              fixedPair === null
+                ? `
+                  <label class="squad-slot-sub" style="display:inline-flex;align-items:center;gap:6px;margin-top:4px;">
+                    Reducir -1 en:
+                    <select class="menu-select" data-role="tradeoff-down-select">
+                      ${TRAINABLE_STAT_KEYS.filter((k) => k !== up)
+                        .map(
+                          (k) =>
+                            `<option value="${k}" ${k === down ? 'selected' : ''}>${TRAINABLE_STAT_LABELS[k]}</option>`,
+                        )
+                        .join('')}
+                    </select>
+                  </label>
+                `
+                : '';
+            return `
+              <div class="tradeoff-confirm-box" data-role="tradeoff-confirm">
+                <div>
+                  <strong>⚠️ Tope statCap (${romPlayer.statCap}) — Compensación simétrica</strong><br />
+                  <span>Subir <strong>${TRAINABLE_STAT_LABELS[up]} +1</strong> reducirá <strong>${TRAINABLE_STAT_LABELS[down]} -1</strong> (coste: 1 pt · reversible al reembolsar).</span>
+                  ${customDownPicker}
+                </div>
+                <div class="tradeoff-confirm-actions">
+                  <button type="button" class="menu-btn menu-btn--train" data-confirm-tradeoff="${up}">
+                    Confirmar (${TRAINABLE_STAT_LABELS[up]} +1 / ${TRAINABLE_STAT_LABELS[down]} -1)
+                  </button>
+                  <button type="button" class="menu-btn menu-btn--small" data-action="CANCEL_TRADEOFF">
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+            `;
+          })()
+        : '';
 
     return `
       <div class="training-tab" data-role="training-tab">
         <div class="menu-section-header">
-          <h2>Entrenamiento de Jugadores (Puntos disponibles: <span style="color:#facc15">${account.trainingPoints} pts</span>)</h2>
-          <span class="menu-hint">Gana puntos jugando contra la IA (+30 Victoria · +18 Empate · +12 Derrota). Respeta freedom y statCap de IE2.</span>
+          <h2>Entrenamiento — Slot ${squadIdx + 1}: ${escapeHtml(activeSquad.name)} (<span style="color:#facc15">${account.trainingPoints} pts</span>)</h2>
+          <span class="menu-hint">★ indica las estadísticas clave para la posición. Al agotar la libertad puedes aplicar compensación (+1 / -1 pareja).</span>
+        </div>
+
+        <div class="squads-slot-tabs" style="margin-bottom:4px;" data-role="training-squad-selector">
+          ${account.squads
+            .map(
+              (s, idx) => `
+              <button
+                type="button"
+                class="menu-pill-btn ${squadIdx === idx ? 'is-active' : ''}"
+                data-training-squad="${idx}"
+              >
+                Slot ${idx + 1}: ${escapeHtml(s.name)}
+              </button>
+            `,
+            )
+            .join('')}
         </div>
 
         ${this.trainingFeedback ? `<div class="bench-feedback">${escapeHtml(this.trainingFeedback)}</div>` : ''}
+        ${tradeoffBanner}
 
         <div class="two-col-panel">
           <div class="player-mini-list">
@@ -724,6 +954,9 @@ export class AppShell {
                 const p = db.playersByRomId.get(rid);
                 if (!p) return '';
                 const pSpent = sumTrainingAlloc(this.store.getPlayerTraining(rid));
+                const pFree = Math.max(0, p.freedom - pSpent);
+                const pExp = this.store.getPlayerExp(rid);
+                const pLv = Math.min(99, activeSquad.level + pExp.bonusLevels);
                 return `
                   <button
                     type="button"
@@ -735,8 +968,9 @@ export class AppShell {
                       <div class="squad-slot-top">
                         <span class="bench-role-pill">${p.role}</span>
                         <span class="squad-slot-name">${escapeHtml(p.shortName)}</span>
+                        <span class="hud-level-pill">Nv.${pLv}</span>
                       </div>
-                      <div class="squad-slot-sub">Libertad: ${pSpent}/${p.freedom}</div>
+                      <div class="squad-slot-sub">Gastado: ${pSpent}/${p.freedom} · Libre: ${pFree}</div>
                     </div>
                   </button>
                 `;
@@ -752,9 +986,16 @@ export class AppShell {
                     <div class="detail-player-head">
                       ${renderFaceImg(romPlayer.assets.faceId, romPlayer.name, 64)}
                       <div>
-                        <h3>${escapeHtml(romPlayer.name)}</h3>
+                        <h3>${escapeHtml(romPlayer.name)} <span class="bench-role-pill">${romPlayer.role}</span> <span class="hud-level-pill">Nv.${effectiveLevel}</span></h3>
                         <div class="squad-slot-sub">
-                          Libertad restante: <strong style="color:#facc15">${freedomLeft}</strong> / ${romPlayer.freedom} · Tope total (statCap): ${romPlayer.statCap}
+                          Gastado: <strong>${spentNet}/${romPlayer.freedom}</strong> · Libre: <strong style="color:#facc15">${freedomLeft}</strong> · statCap: ${romPlayer.statCap}
+                        </div>
+                        <div class="squad-slot-sub">
+                          ${
+                            effectiveLevel < 99
+                              ? `Progreso partido EXP: ${expProg.exp}/${EXP_PER_LEVEL} (+${expProg.bonusLevels} niveles ganados)`
+                              : '★ Nivel máximo (Nv.99)'
+                          }
                         </div>
                       </div>
                     </div>
@@ -762,9 +1003,9 @@ export class AppShell {
                       type="button"
                       class="menu-btn menu-btn--small"
                       data-action="RESET_TRAINING"
-                      ${spent === 0 ? 'disabled' : ''}
+                      ${hasAnyAlloc ? '' : 'disabled'}
                     >
-                      Reembolsar (+${spent} pts)
+                      Reembolsar
                     </button>
                   </div>
 
@@ -772,22 +1013,40 @@ export class AppShell {
                     ${TRAINABLE_STAT_KEYS.map((statKey) => {
                       const baseVal = baseStats[statKey];
                       const bonusVal = alloc[statKey];
-                      const canTrain = account.trainingPoints >= 1 && freedomLeft >= 1;
+                      const isKey = keyStats.has(statKey);
+                      const fixedPair = STAT_TRADEOFF_PAIR[statKey];
+                      const pairLabel = fixedPair ? TRAINABLE_STAT_LABELS[fixedPair].slice(0, 3) : 'Elegir';
+                      const canFreeTrain = account.trainingPoints >= 1 && freedomLeft >= 1;
+                      const canTradeoff = account.trainingPoints >= 1 && freedomLeft === 0;
+                      const bonusHtml =
+                        bonusVal > 0
+                          ? `<span class="training-bonus-pill">+${bonusVal}</span>`
+                          : bonusVal < 0
+                            ? `<span class="training-penalty-pill">${bonusVal}</span>`
+                            : '';
+                      const actionBtnHtml = canFreeTrain
+                        ? `<button type="button" class="menu-btn menu-btn--train" data-train-stat="${statKey}">+1 (1 pt)</button>`
+                        : canTradeoff
+                          ? `<button type="button" class="menu-btn menu-btn--tradeoff" data-tradeoff-stat="${statKey}" title="${
+                              fixedPair
+                                ? `Compensa con ${TRAINABLE_STAT_LABELS[fixedPair]} -1`
+                                : 'Elige qué stat reducir -1 para subir Valor'
+                            }">⇄ +1 / -1 ${pairLabel}</button>`
+                          : `<button type="button" class="menu-btn menu-btn--train" data-train-stat="${statKey}" disabled>+1 (1 pt)</button>`;
+
                       return `
-                        <div class="training-stat-row">
-                          <span class="training-stat-label">${TRAINABLE_STAT_LABELS[statKey]}</span>
+                        <div class="training-stat-row ${isKey ? 'is-key-stat' : ''}">
+                          <div class="training-stat-info">
+                            <span class="training-stat-label">
+                              ${isKey ? '<span class="key-stat-star" title="Estadística clave para esta posición">★</span> ' : ''}${TRAINABLE_STAT_LABELS[statKey]}
+                            </span>
+                            <span class="training-stat-desc">${escapeHtml(TRAINABLE_STAT_DESCRIPTIONS[statKey])}</span>
+                          </div>
                           <span class="training-stat-val">
-                            <strong>${baseVal + bonusVal}</strong>
-                            ${bonusVal > 0 ? `<span class="training-bonus-pill">+${bonusVal}</span>` : ''}
+                            <strong>${Math.max(1, baseVal + bonusVal)}</strong>
+                            ${bonusHtml}
                           </span>
-                          <button
-                            type="button"
-                            class="menu-btn menu-btn--train"
-                            data-train-stat="${statKey}"
-                            ${canTrain ? '' : 'disabled'}
-                          >
-                            +1 (1 pt)
-                          </button>
+                          ${actionBtnHtml}
                         </div>
                       `;
                     }).join('')}
@@ -957,22 +1216,137 @@ export class AppShell {
     });
 
     // Pestaña Supertécnicas
-    this.root.querySelectorAll<HTMLButtonElement>('[data-hissatsu-player]').forEach((btn) => {
+    this.root.querySelectorAll<HTMLButtonElement>('[data-hissatsu-squad]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const rid = Number(btn.dataset.hissatsuPlayer);
-        if (Number.isInteger(rid)) {
-          this.selectedHissatsuPlayerRomId = rid;
+        const idx = Number(btn.dataset.hissatsuSquad);
+        if (Number.isInteger(idx)) {
+          this.hissatsuSquadIndex = idx;
+          this.selectedHissatsuPlayerRomId = null;
+          this.editingExtraHissatsuSlot = null;
+          this.hissatsuFeedback = '';
           this.render();
         }
       });
     });
 
+    this.root.querySelectorAll<HTMLButtonElement>('[data-hissatsu-player]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const rid = Number(btn.dataset.hissatsuPlayer);
+        if (Number.isInteger(rid)) {
+          this.selectedHissatsuPlayerRomId = rid;
+          this.editingExtraHissatsuSlot = null;
+          this.hissatsuFeedback = '';
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-open-extra-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const slotIdx = Number(btn.dataset.openExtraSlot);
+        if (Number.isInteger(slotIdx)) {
+          this.editingExtraHissatsuSlot = slotIdx;
+          this.hissatsuFeedback = '';
+          this.render();
+        }
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-clear-extra-slot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.db || this.selectedHissatsuPlayerRomId === null) return;
+        const romPlayer = this.db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
+        const slotIdx = Number(btn.dataset.clearExtraSlot);
+        if (!romPlayer || !Number.isInteger(slotIdx)) return;
+        this.store.equipExtraHissatsu(romPlayer, slotIdx, null);
+        this.hissatsuFeedback = `Hueco Extra #${slotIdx + 1} vaciado.`;
+        this.render();
+      });
+    });
+
+    this.root
+      .querySelector<HTMLButtonElement>('[data-action="CLOSE_EXTRA_PICKER"]')
+      ?.addEventListener('click', () => {
+        this.editingExtraHissatsuSlot = null;
+        this.render();
+      });
+
+    const hSearch = this.root.querySelector<HTMLInputElement>('[data-role="hissatsu-search-input"]');
+    hSearch?.addEventListener('input', (ev) => {
+      this.hissatsuSearchQuery = (ev.target as HTMLInputElement).value;
+      const caret = (ev.target as HTMLInputElement).selectionStart;
+      this.render();
+      const refreshed = this.root.querySelector<HTMLInputElement>('[data-role="hissatsu-search-input"]');
+      if (refreshed) {
+        refreshed.focus();
+        if (caret !== null) refreshed.setSelectionRange(caret, caret);
+      }
+    });
+
+    this.root
+      .querySelector<HTMLSelectElement>('[data-role="hissatsu-type-filter"]')
+      ?.addEventListener('change', (ev) => {
+        this.hissatsuTypeFilter = (ev.target as HTMLSelectElement).value as 'ALL' | HissatsuType;
+        this.render();
+      });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-unlock-extra-cmd]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.db || this.selectedHissatsuPlayerRomId === null || this.editingExtraHissatsuSlot === null) return;
+        const cmdId = Number(btn.dataset.unlockExtraCmd);
+        const romPlayer = this.db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
+        if (!romPlayer || !Number.isInteger(cmdId)) return;
+        const unl = this.store.unlockHissatsu(cmdId, HISSATSU_UNLOCK_COST);
+        if (!unl.ok) {
+          this.hissatsuFeedback = unl.error ?? 'No se pudo desbloquear.';
+        } else {
+          const eq = this.store.equipExtraHissatsu(romPlayer, this.editingExtraHissatsuSlot, cmdId);
+          const tName = this.db.hissatsuByRomId.get(cmdId)?.name ?? `#${cmdId}`;
+          this.hissatsuFeedback = eq.ok
+            ? `🔓 ${tName} desbloqueada y equipada en ${romPlayer.shortName}.`
+            : (eq.error ?? 'Desbloqueada.');
+          if (eq.ok) this.editingExtraHissatsuSlot = null;
+        }
+        this.render();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-equip-extra-cmd]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.db || this.selectedHissatsuPlayerRomId === null || this.editingExtraHissatsuSlot === null) return;
+        const cmdId = Number(btn.dataset.equipExtraCmd);
+        const romPlayer = this.db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
+        if (!romPlayer || !Number.isInteger(cmdId)) return;
+        const eq = this.store.equipExtraHissatsu(romPlayer, this.editingExtraHissatsuSlot, cmdId);
+        const tName = this.db.hissatsuByRomId.get(cmdId)?.name ?? `#${cmdId}`;
+        this.hissatsuFeedback = eq.ok
+          ? `✅ ${tName} equipada en hueco extra de ${romPlayer.shortName}.`
+          : (eq.error ?? 'No se pudo equipar.');
+        if (eq.ok) this.editingExtraHissatsuSlot = null;
+        this.render();
+      });
+    });
+
     // Pestaña Entrenamiento
+    this.root.querySelectorAll<HTMLButtonElement>('[data-training-squad]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idx = Number(btn.dataset.trainingSquad);
+        if (Number.isInteger(idx)) {
+          this.trainingSquadIndex = idx;
+          this.selectedTrainingPlayerRomId = null;
+          this.pendingTradeoffStat = null;
+          this.trainingFeedback = '';
+          this.render();
+        }
+      });
+    });
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-train-player]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const rid = Number(btn.dataset.trainPlayer);
         if (Number.isInteger(rid)) {
           this.selectedTrainingPlayerRomId = rid;
+          this.pendingTradeoffStat = null;
           this.trainingFeedback = '';
           this.render();
         }
@@ -985,7 +1359,8 @@ export class AppShell {
         const romPlayer = this.db.playersByRomId.get(this.selectedTrainingPlayerRomId);
         const stat = btn.dataset.trainStat as TrainableStatKey | undefined;
         if (!romPlayer || !stat) return;
-        const res = this.store.trainPlayerStat(romPlayer, stat, 1);
+        const res = this.store.trainPlayerStat(romPlayer, stat, 1, false);
+        this.pendingTradeoffStat = null;
         this.trainingFeedback = res.ok
           ? `✅ +1 ${TRAINABLE_STAT_LABELS[stat]} entrenado en ${romPlayer.shortName}.`
           : (res.error ?? 'No se pudo entrenar.');
@@ -993,11 +1368,63 @@ export class AppShell {
       });
     });
 
+    this.root.querySelectorAll<HTMLButtonElement>('[data-tradeoff-stat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stat = btn.dataset.tradeoffStat as TrainableStatKey | undefined;
+        if (!stat) return;
+        this.pendingTradeoffStat = stat;
+        const romPlayer =
+          this.db && this.selectedTrainingPlayerRomId !== null
+            ? this.db.playersByRomId.get(this.selectedTrainingPlayerRomId)
+            : undefined;
+        this.pendingTradeoffDownStat =
+          STAT_TRADEOFF_PAIR[stat] ?? getDefaultTradeoffPair(stat, romPlayer?.role ?? 'MC');
+        this.trainingFeedback = '';
+        this.render();
+      });
+    });
+
+    this.root
+      .querySelector<HTMLSelectElement>('[data-role="tradeoff-down-select"]')
+      ?.addEventListener('change', (ev) => {
+        this.pendingTradeoffDownStat = (ev.target as HTMLSelectElement).value as TrainableStatKey;
+        this.render();
+      });
+
+    this.root.querySelectorAll<HTMLButtonElement>('[data-confirm-tradeoff]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!this.db || this.selectedTrainingPlayerRomId === null) return;
+        const romPlayer = this.db.playersByRomId.get(this.selectedTrainingPlayerRomId);
+        const stat = btn.dataset.confirmTradeoff as TrainableStatKey | undefined;
+        if (!romPlayer || !stat) return;
+        const chosenDown =
+          STAT_TRADEOFF_PAIR[stat] ??
+          this.pendingTradeoffDownStat ??
+          getDefaultTradeoffPair(stat, romPlayer.role);
+        const res = this.store.trainPlayerStat(romPlayer, stat, 1, true, chosenDown);
+        this.pendingTradeoffStat = null;
+        this.pendingTradeoffDownStat = null;
+        const tradedStat = res.tradedWith ?? chosenDown;
+        this.trainingFeedback = res.ok
+          ? `⇄ Compensación aplicada: ${TRAINABLE_STAT_LABELS[stat]} +1 / ${TRAINABLE_STAT_LABELS[tradedStat]} -1 en ${romPlayer.shortName}.`
+          : (res.error ?? 'No se pudo aplicar compensación.');
+        this.render();
+      });
+    });
+
+    this.root
+      .querySelector<HTMLButtonElement>('[data-action="CANCEL_TRADEOFF"]')
+      ?.addEventListener('click', () => {
+        this.pendingTradeoffStat = null;
+        this.render();
+      });
+
     this.root
       .querySelector<HTMLButtonElement>('[data-action="RESET_TRAINING"]')
       ?.addEventListener('click', () => {
         if (this.selectedTrainingPlayerRomId === null) return;
         const refunded = this.store.resetPlayerTraining(this.selectedTrainingPlayerRomId);
+        this.pendingTradeoffStat = null;
         this.trainingFeedback = `↩️ Reembolsados +${refunded} pts de entrenamiento.`;
         this.render();
       });

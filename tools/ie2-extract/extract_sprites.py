@@ -145,6 +145,29 @@ DEFAULT_PRESET_TARGETS: Sequence[Tuple[int, str]] = (
     (1581, "away"),  # DEF Malcolm Night
     (1584, "away"),  # MC Tod Ironside
     (1542, "away"),  # DEL David Samford
+    # Slots 3 y 4 del usuario + Gus Martin (home)
+    (20, "home"),    # POR Joseph King
+    (1490, "home"),  # MC Victoria Vanguard
+    (1526, "home"),  # DEF Scott Banyan
+    (1382, "home"),  # MC Janus
+    (1541, "home"),  # MC Caleb Stonewall
+    (30, "home"),    # DEL David Samford
+    (1548, "home"),  # POR Darren LaChance
+    (133, "home"),   # DEF Malcolm Night
+    (8, "home"),     # MC Sam Kincaid
+    (1460, "home"),  # DEL Claude Beacons / Torch
+    (1471, "home"),  # DEL Bryce Whitingale / Gazelle
+    (1464, "home"),  # DEF Clear
+    (1465, "home"),  # DEF Gocker
+    (1583, "home"),  # DEF Jim Wraith
+    (1405, "home"),  # MC Bellatrix
+    (1455, "home"),  # MC Bomber
+    (1466, "home"),  # MC Icer
+    (1396, "home"),  # POR Nero
+    (1581, "home"),  # DEF Malcolm Night (alt)
+    (1584, "home"),  # MC Tod Ironside (alt)
+    (1461, "home"),  # DEL Neppten
+    (24, "home"),    # DEF Gus Martin
 )
 
 

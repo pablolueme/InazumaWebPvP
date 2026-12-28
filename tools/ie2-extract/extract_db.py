@@ -172,6 +172,7 @@ def extract_hissatsu(rom_dir: Path) -> Tuple[Dict[str, Any], Dict[int, Dict[str,
         special_tag = "L" if is_long_shot else ("B" if is_shot_block else None)
         evo_group_id = rec[16]
         evo_curve = evolution_curves.get(str(evo_group_id))
+        anim_base_id = struct.unpack_from("<I", rec, 24)[0]
 
         base_slug = slugify(name, fallback=f"cmd-{rom_id}")
         if base_slug in used_slugs:
@@ -197,6 +198,7 @@ def extract_hissatsu(rom_dir: Path) -> Tuple[Dict[str, Any], Dict[int, Dict[str,
             "isLongShot": is_long_shot,
             "isShotBlock": is_shot_block,
             "specialTag": special_tag,
+            "animBaseId": anim_base_id if anim_base_id > 0 else None,
             "evolutionGroupId": evo_group_id if evo_curve else None,
             "evolutionFamily": evo_curve["family"] if evo_curve else None,
             "maxEvolutionStage": evo_curve["maxStage"] if evo_curve else 1,

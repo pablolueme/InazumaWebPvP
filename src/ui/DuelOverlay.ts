@@ -601,16 +601,34 @@ export class DuelOverlay {
     const blockLabel =
       result.blockerChoice.isHissatsu && result.blockerChoice.hissatsu
         ? `🛡️ ${escapeHtml(getHissatsuDisplayName(result.blockerChoice.hissatsu))}`
-        : '🛡️ Bloqueo Normal';
+        : '🛡️ Bloqueo cuerpo';
+    const elemArrow =
+      result.elementMult > 1
+        ? '<span class="elem-adv-badge elem-adv-badge--up">↑ ×1.2</span>'
+        : result.elementMult < 1
+          ? '<span class="elem-adv-badge elem-adv-badge--down">↓ ×0.8</span>'
+          : '';
 
     this.container.innerHTML = `
-      <div class="duel-result-card duel-result-card--win" data-role="shot-block-result">
-        <div class="duel-result-matchup">
-          ${renderPixelPortraitHtml(blocker, 48, 'pixel-portrait-frame--home')}
-          <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(blocker.shortName)}: ${blockLabel}</span>
-          <span class="duel-choice-sep">intercepta a</span>
-          <span class="duel-choice-tag duel-choice-tag--away">${escapeHtml(shooter.shortName)}</span>
-          ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--away')}
+      <div class="duel-result-card ${result.blockedCompletely ? 'duel-result-card--win' : ''}" data-role="shot-block-result">
+        <div class="duel-big-clash" data-role="big-clash-numbers">
+          <div class="duel-big-side duel-big-side--home ${result.blockedCompletely ? 'is-winner' : ''}">
+            ${renderPixelPortraitHtml(blocker, 48, 'pixel-portrait-frame--home')}
+            <div class="duel-big-meta">
+              <span class="duel-big-name">${escapeHtml(blocker.shortName)}</span>
+              <span class="duel-big-move">${blockLabel} ${elemArrow}</span>
+            </div>
+            <div class="duel-big-num">-${result.powerReduction}</div>
+          </div>
+          <span class="duel-big-vs">VS</span>
+          <div class="duel-big-side duel-big-side--away ${!result.blockedCompletely ? 'is-winner' : ''}">
+            <div class="duel-big-num">${result.remainingPower}</div>
+            <div class="duel-big-meta duel-big-meta--right">
+              <span class="duel-big-name">${escapeHtml(shooter.shortName)}</span>
+              <span class="duel-big-move">Restante (de ${result.incomingPower})</span>
+            </div>
+            ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--away')}
+          </div>
         </div>
         <div class="duel-result-summary">${escapeHtml(result.summaryText)}</div>
         ${renderUsageFeedbackHtml(usageResults)}
@@ -897,7 +915,12 @@ export class DuelOverlay {
     homeScore: number,
     awayScore: number,
     onRematch: () => void,
-    options: { readonly rewardPoints?: number; readonly onReturnToMenu?: () => void } = {},
+    options: {
+      readonly rewardPoints?: number;
+      readonly expPerPlayer?: number;
+      readonly leveledUpCount?: number;
+      readonly onReturnToMenu?: () => void;
+    } = {},
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
@@ -910,7 +933,9 @@ export class DuelOverlay {
           : '¡EMPATE FINAL!';
     const rewardHtml =
       typeof options.rewardPoints === 'number' && options.rewardPoints > 0
-        ? `<div class="duel-reward-pill">🏋️ +${options.rewardPoints} pts de Entrenamiento ganados</div>`
+        ? `<div class="duel-reward-pill">🏋️ +${options.rewardPoints} pts Entrenamiento${
+            options.expPerPlayer ? ` · ⭐ +${options.expPerPlayer} EXP` : ''
+          }${options.leveledUpCount ? ` · 🆙 ${options.leveledUpCount} subieron de nivel` : ''}</div>`
         : '';
 
     this.container.innerHTML = `
@@ -1230,49 +1255,63 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     const outcomeClass = userWon ? 'duel-result-card--win' : 'duel-result-card--lose';
-    const powerHtml =
+    const atkWon = result.winner === 'attacker';
+    const atkArrow =
+      (result.attackerBreakdown?.elementMult ?? 1) > 1
+        ? '<span class="elem-adv-badge elem-adv-badge--up">↑</span>'
+        : (result.attackerBreakdown?.elementMult ?? 1) < 1
+          ? '<span class="elem-adv-badge elem-adv-badge--down">↓</span>'
+          : '';
+    const defArrow =
+      (result.defenderBreakdown?.elementMult ?? 1) > 1
+        ? '<span class="elem-adv-badge elem-adv-badge--up">↑</span>'
+        : (result.defenderBreakdown?.elementMult ?? 1) < 1
+          ? '<span class="elem-adv-badge elem-adv-badge--down">↓</span>'
+          : '';
+
+    const bigNumbersHtml =
       result.attackerPower !== null && result.defenderPower !== null
         ? `
-          <div class="duel-result-powers">
-            <div class="duel-power-box duel-power-box--home">
-              <div class="duel-power-main">
-                ${escapeHtml(attacker.shortName)}
-                <span class="duel-power-stat">[${escapeHtml(result.attackerBreakdown?.keyStatTag ?? '')}]</span>
-                → <strong>${result.attackerPower}</strong>
+          <div class="duel-big-clash" data-role="big-clash-numbers">
+            <div class="duel-big-side duel-big-side--home ${atkWon ? 'is-winner' : 'is-loser'}">
+              ${renderPixelPortraitHtml(attacker, 48, 'pixel-portrait-frame--home')}
+              <div class="duel-big-meta">
+                <span class="duel-big-name">${escapeHtml(attacker.shortName)} ${atkArrow}</span>
+                <span class="duel-big-move">${formatChoiceLabel(result.attackerChoice)}</span>
               </div>
-              ${
-                result.attackerBreakdown
-                  ? `<div class="duel-power-detail">${escapeHtml(result.attackerBreakdown.detailText)}</div>`
-                  : ''
-              }
+              <div class="duel-big-num">${result.attackerPower}</div>
             </div>
-            <span class="duel-power-vs">VS</span>
-            <div class="duel-power-box duel-power-box--away">
-              <div class="duel-power-main">
-                ${escapeHtml(defender.shortName)}
-                <span class="duel-power-stat">[${escapeHtml(result.defenderBreakdown?.keyStatTag ?? '')}]</span>
-                → <strong>${result.defenderPower}</strong>
+            <span class="duel-big-vs">VS</span>
+            <div class="duel-big-side duel-big-side--away ${!atkWon ? 'is-winner' : 'is-loser'}">
+              <div class="duel-big-num">${result.defenderPower}</div>
+              <div class="duel-big-meta duel-big-meta--right">
+                <span class="duel-big-name">${defArrow} ${escapeHtml(defender.shortName)}</span>
+                <span class="duel-big-move">${formatChoiceLabel(result.defenderChoice)}</span>
               </div>
-              ${
-                result.defenderBreakdown
-                  ? `<div class="duel-power-detail">${escapeHtml(result.defenderBreakdown.detailText)}</div>`
-                  : ''
-              }
+              ${renderPixelPortraitHtml(defender, 48, 'pixel-portrait-frame--away')}
             </div>
           </div>
+          <details class="duel-formula-details">
+            <summary>Ver desglose técnico</summary>
+            <div class="duel-formula-body">
+              <div><strong>${escapeHtml(attacker.shortName)}:</strong> ${escapeHtml(result.attackerBreakdown?.detailText ?? '')}</div>
+              <div><strong>${escapeHtml(defender.shortName)}:</strong> ${escapeHtml(result.defenderBreakdown?.detailText ?? '')}</div>
+            </div>
+          </details>
         `
-        : '';
+        : `
+          <div class="duel-result-matchup">
+            ${renderPixelPortraitHtml(attacker, 48, 'pixel-portrait-frame--home')}
+            <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(attacker.shortName)}: ${formatChoiceLabel(result.attackerChoice)}</span>
+            <span class="duel-choice-sep">vs</span>
+            <span class="duel-choice-tag duel-choice-tag--away">${escapeHtml(defender.shortName)}: ${formatChoiceLabel(result.defenderChoice)}</span>
+            ${renderPixelPortraitHtml(defender, 48, 'pixel-portrait-frame--away')}
+          </div>
+        `;
 
     this.container.innerHTML = `
       <div class="duel-result-card ${outcomeClass}">
-        <div class="duel-result-matchup">
-          ${renderPixelPortraitHtml(attacker, 48, 'pixel-portrait-frame--home')}
-          <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(attacker.shortName)}: ${formatChoiceLabel(result.attackerChoice)}</span>
-          <span class="duel-choice-sep">vs</span>
-          <span class="duel-choice-tag duel-choice-tag--away">${escapeHtml(defender.shortName)}: ${formatChoiceLabel(result.defenderChoice)}</span>
-          ${renderPixelPortraitHtml(defender, 48, 'pixel-portrait-frame--away')}
-        </div>
-        ${powerHtml}
+        ${bigNumbersHtml}
         <div class="duel-result-summary">${escapeHtml(result.summaryText)}</div>
         ${renderUsageFeedbackHtml(usageResults)}
       </div>
@@ -1300,36 +1339,48 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     const outcomeClass = userWon ? 'duel-result-card--win' : 'duel-result-card--lose';
+    const shooterArrow =
+      result.shooterBreakdown.elementMult > 1
+        ? '<span class="elem-adv-badge elem-adv-badge--up">↑</span>'
+        : result.shooterBreakdown.elementMult < 1
+          ? '<span class="elem-adv-badge elem-adv-badge--down">↓</span>'
+          : '';
+    const keeperArrow =
+      result.keeperBreakdown.elementMult > 1
+        ? '<span class="elem-adv-badge elem-adv-badge--up">↑</span>'
+        : result.keeperBreakdown.elementMult < 1
+          ? '<span class="elem-adv-badge elem-adv-badge--down">↓</span>'
+          : '';
 
     this.container.innerHTML = `
       <div class="duel-result-card ${outcomeClass}">
-        <div class="duel-result-matchup">
-          ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--home')}
-          <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(shooter.shortName)}: ${formatShotChoiceLabel(result.shooterChoice, '⚽ Tiro Normal')}</span>
-          <span class="duel-choice-sep">vs</span>
-          <span class="duel-choice-tag duel-choice-tag--away">${escapeHtml(keeper.shortName)}: ${formatShotChoiceLabel(result.keeperChoice, '🧤 Parada Normal')}</span>
-          ${renderPixelPortraitHtml(keeper, 48, 'pixel-portrait-frame--away')}
-        </div>
-        <div class="duel-result-powers">
-          <div class="duel-power-box duel-power-box--home">
-            <div class="duel-power-main">
-              ${escapeHtml(shooter.shortName)}
-              <span class="duel-power-stat">[${escapeHtml(result.shooterBreakdown.keyStatTag)}]</span>
-              → <strong>${result.shotPower}</strong>
+        <div class="duel-big-clash" data-role="big-clash-numbers">
+          <div class="duel-big-side duel-big-side--home ${result.isGoal ? 'is-winner' : 'is-loser'}">
+            ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--home')}
+            <div class="duel-big-meta">
+              <span class="duel-big-name">${escapeHtml(shooter.shortName)} ${shooterArrow}</span>
+              <span class="duel-big-move">${formatShotChoiceLabel(result.shooterChoice, '⚽ Tiro Normal')}</span>
             </div>
-            <div class="duel-power-detail">${escapeHtml(result.shooterBreakdown.detailText)}</div>
+            <div class="duel-big-num">${result.shotPower}</div>
           </div>
-          <span class="duel-power-vs">VS</span>
-          <div class="duel-power-box duel-power-box--away">
-            <div class="duel-power-main">
-              ${escapeHtml(keeper.shortName)}
-              <span class="duel-power-stat">[${escapeHtml(result.keeperBreakdown.keyStatTag)}]</span>
-              → <strong>${result.catchPower}</strong>
+          <span class="duel-big-vs">VS</span>
+          <div class="duel-big-side duel-big-side--away ${!result.isGoal ? 'is-winner' : 'is-loser'}">
+            <div class="duel-big-num">${result.catchPower}</div>
+            <div class="duel-big-meta duel-big-meta--right">
+              <span class="duel-big-name">${keeperArrow} ${escapeHtml(keeper.shortName)}</span>
+              <span class="duel-big-move">${formatShotChoiceLabel(result.keeperChoice, '🧤 Parada Normal')}</span>
             </div>
-            <div class="duel-power-detail">${escapeHtml(result.keeperBreakdown.detailText)}</div>
+            ${renderPixelPortraitHtml(keeper, 48, 'pixel-portrait-frame--away')}
           </div>
         </div>
         <div class="duel-result-summary">${escapeHtml(result.summaryText)}</div>
+        <details class="duel-formula-details">
+          <summary>Ver desglose técnico</summary>
+          <div class="duel-formula-body">
+            <div><strong>${escapeHtml(shooter.shortName)}:</strong> ${escapeHtml(result.shooterBreakdown.detailText)}</div>
+            <div><strong>${escapeHtml(keeper.shortName)}:</strong> ${escapeHtml(result.keeperBreakdown.detailText)}</div>
+          </div>
+        </details>
         ${renderUsageFeedbackHtml(usageResults)}
       </div>
     `;

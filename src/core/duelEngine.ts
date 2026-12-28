@@ -57,6 +57,7 @@ export interface Hissatsu {
   readonly isLongShot?: boolean;
   readonly isShotBlock?: boolean;
   readonly specialTag?: 'L' | 'B' | null;
+  readonly animBaseId?: number | null;
   readonly ptCost: number;
 }
 
@@ -304,6 +305,21 @@ export function calculateBlockPower(
   return Math.round(finalPower);
 }
 
+export function getShotDistanceFactor(distanceToGoal: number, isLongShot = false): number {
+  // Caída real por distancia a portería (campo 1500x2100):
+  // - Área (~300px): 100% potencia
+  // - Medio campo (~950px): tiro lejano [L] cae a ~67% (requiere buen stat/técnica o fallo rival)
+  // - Campo propio (~1400px+): cae hasta 48%
+  const startDecayDist = 300;
+  const minDistFactor = isLongShot ? 0.48 : 0.42;
+  const distDecayDivisor = isLongShot ? 1950 : 1450;
+  return clamp(
+    1 - Math.max(0, distanceToGoal - startDecayDist) / distDecayDivisor,
+    minDistFactor,
+    1,
+  );
+}
+
 export function calculateShotPower(
   shooter: PlayerProfile,
   keeperElement: Element,
@@ -322,14 +338,7 @@ export function calculateShotPower(
     : 0.8 * stats.tiro + 0.1 * stats.control + 0.1 * stats.valor + rng() * 35;
 
   const activeElement = hissatsu ? hissatsu.element : shooter.element;
-  // Los tiros lejanos (L) sufren mucha menos pérdida por distancia
-  const minDistFactor = hissatsu?.isLongShot ? 0.88 : 0.65;
-  const distDecayDivisor = hissatsu?.isLongShot ? 4800 : 2400;
-  const distanceFactor = clamp(
-    1 - Math.max(0, distanceToGoal - 320) / distDecayDivisor,
-    minDistFactor,
-    1,
-  );
+  const distanceFactor = getShotDistanceFactor(distanceToGoal, Boolean(hissatsu?.isLongShot));
 
   const finalPower =
     base *
@@ -605,7 +614,11 @@ export function resolveDuel(
     const defenderPower = calculateBlockPower(defender, atkElement, defenderChoice.hissatsu, rng);
     const attackerBreakdown = buildDribbleBreakdown(attacker, defElement, attackerChoice.hissatsu);
     const defenderBreakdown = buildBlockBreakdown(defender, atkElement, defenderChoice.hissatsu);
-    const winner: DuelWinner = attackerPower >= defenderPower ? 'attacker' : 'defender';
+    const winner: DuelWinner =
+      attackerPower > defenderPower ||
+      (attackerPower === defenderPower && attacker.stats.valor >= defender.stats.valor)
+        ? 'attacker'
+        : 'defender';
 
     return {
       winner,
@@ -737,10 +750,8 @@ export function resolveShotDuel(
   const keeperPePct =
     keeper.stats.maxPe > 0 ? Math.round((keeper.stats.pe / keeper.stats.maxPe) * 100) : 100;
 
-  const minDistFactor = shooterTech?.isLongShot ? 0.88 : 0.65;
-  const distDivisor = shooterTech?.isLongShot ? 4800 : 2400;
   const distFactorPct = Math.round(
-    clamp(1 - Math.max(0, distanceToGoal - 320) / distDivisor, minDistFactor, 1) * 100,
+    getShotDistanceFactor(distanceToGoal, Boolean(shooterTech?.isLongShot)) * 100,
   );
 
   const blockNote =
@@ -774,7 +785,9 @@ export function resolveShotDuel(
     pePercent: keeperPePct,
   };
 
-  const isGoal = shotPower >= catchPower;
+  const isGoal =
+    shotPower > catchPower ||
+    (shotPower === catchPower && shooter.stats.valor > keeper.stats.valor);
 
   return {
     isGoal,

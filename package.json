@@ -10,10 +10,12 @@
     "extract:rom": "python tools/ie2-extract/run_all.py"
   },
   "devDependencies": {
+    "@types/three": "^0.188.0",
     "typescript": "~7.1.2",
     "vite": "^8.4.5"
   },
   "dependencies": {
-    "phaser": "^3.90.0"
+    "phaser": "^3.90.0",
+    "three": "^0.188.0"
   }
 }

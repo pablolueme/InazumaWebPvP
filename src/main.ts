@@ -11,36 +11,44 @@ import {
 import type { RomDatabase } from './data/romDatabase';
 import { MatchScene } from './scenes/MatchScene';
 import { AppShell } from './ui/AppShell';
+import { Cutscene3DOverlay } from './ui/Cutscene3DOverlay';
 import { DuelOverlay } from './ui/DuelOverlay';
 import { TopScreenHud } from './ui/TopScreenHud';
 
 const menuRootEl = document.getElementById('app-menu-root');
 const matchRootEl = document.getElementById('app-match-root');
 const topScreenEl = document.getElementById('ds-top-screen');
+const fieldControlsEl = document.getElementById('ds-field-controls');
 const duelOverlayEl = document.getElementById('ds-duel-overlay');
+const cutsceneOverlayEl = document.getElementById('ds-cutscene-overlay');
 
-if (!menuRootEl || !matchRootEl || !topScreenEl || !duelOverlayEl) {
+if (!menuRootEl || !matchRootEl || !topScreenEl || !duelOverlayEl || !cutsceneOverlayEl) {
   throw new Error('Faltan contenedores raíz del DOM para el menú o el partido.');
 }
 
-// Precargar la base de datos y el manifiesto de sprites en paralelo al arranque de Phaser
+// Precargar la base de datos y el manifiesto de sprites en paralelo al arranque
 const romDbPromise = loadRomDatabase();
 const spriteManifestPromise = loadRomSpriteManifest();
 let loadedRomDb: RomDatabase | null = null;
 
-const topHud = new TopScreenHud(topScreenEl, {
-  homeName: 'RAIMON',
-  awayName: 'SELECCIÓN',
-  homeScore: 0,
-  awayScore: 0,
-  remainingSeconds: HALF_DURATION_SECONDS,
-  half: 1,
-  statusText: 'Cargando base de datos real de Inazuma Eleven 2...',
-  presetId: 'balanced',
-  tactic: 'balanced',
-});
+const topHud = new TopScreenHud(
+  topScreenEl,
+  {
+    homeName: 'RAIMON',
+    awayName: 'SELECCIÓN',
+    homeScore: 0,
+    awayScore: 0,
+    remainingSeconds: HALF_DURATION_SECONDS,
+    half: 1,
+    statusText: 'Cargando base de datos real de Inazuma Eleven 2...',
+    presetId: 'balanced',
+    tactic: 'balanced',
+  },
+  fieldControlsEl,
+);
 
 const duelOverlay = new DuelOverlay(duelOverlayEl);
+const cutsceneOverlay = new Cutscene3DOverlay(cutsceneOverlayEl);
 const bottomScreenEl = document.getElementById('ds-bottom-screen');
 
 let game: Phaser.Game | null = null;
@@ -95,6 +103,7 @@ const ensurePhaserGame = (): Phaser.Game => {
   game = new Phaser.Game(config);
   game.registry.set('topHud', topHud);
   game.registry.set('duelOverlay', duelOverlay);
+  game.registry.set('cutsceneOverlay', cutsceneOverlay);
   game.registry.set('romDbPromise', romDbPromise);
   game.registry.set('spriteManifestPromise', spriteManifestPromise);
 
@@ -115,6 +124,8 @@ const appShell = new AppShell(menuRootEl, defaultAccountStore, ({ squadIndex, ri
   const setup = createCustomPvpMatch(loadedRomDb, squad, rivalPresetId, {
     playerProgressManager: defaultHissatsuProgress,
     trainingByRomId: defaultAccountStore.getTrainingMap(),
+    extraHissatsuByRomId: defaultAccountStore.getExtraHissatsuMap(),
+    bonusLevelsByRomId: defaultAccountStore.getBonusLevelsMap(),
   });
 
   appShell.hide();
@@ -122,8 +133,8 @@ const appShell = new AppShell(menuRootEl, defaultAccountStore, ({ squadIndex, ri
 
   const activeGame = ensurePhaserGame();
   const callbacks = {
-    onMatchFinished: (homeScore: number, awayScore: number) =>
-      defaultAccountStore.recordMatchOutcome(homeScore, awayScore),
+    onMatchFinished: (homeScore: number, awayScore: number, participatedRomIds: readonly number[]) =>
+      defaultAccountStore.recordMatchOutcome(homeScore, awayScore, participatedRomIds, squad.level),
     onReturnToMenu: () => {
       const activeScene = activeGame.scene.getScene('MatchScene') as MatchScene | undefined;
       activeScene?.pauseForMenu();
