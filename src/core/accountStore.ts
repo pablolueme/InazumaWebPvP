@@ -84,6 +84,13 @@ export const MAX_EXTRA_HISSATSU_SLOTS = 2;
 export const HISSATSU_UNLOCK_COST = 15;
 export const EXP_PER_LEVEL = 100;
 
+/**
+ * Regla fiel a IE2: las técnicas de tipo PARADA son exclusivas de porteros (POR).
+ */
+export function isHissatsuTypeAllowedForRole(role: PlayerRole, hissatsuType: string): boolean {
+  return hissatsuType !== 'PARADA' || role === 'POR';
+}
+
 export interface PlayerTrainingAlloc extends Record<TrainableStatKey, number> {
   tiro: number;
   fisico: number;
@@ -616,6 +623,7 @@ export class AccountStore {
     romPlayer: RomPlayer,
     slotIndex: number,
     commandId: number | null,
+    hissatsuType?: string,
   ): { ok: boolean; error?: string } {
     const acc = this.getActiveAccount();
     if (!acc) {
@@ -641,6 +649,13 @@ export class AccountStore {
       return { ok: true };
     }
 
+    if (hissatsuType && !isHissatsuTypeAllowedForRole(romPlayer.role, hissatsuType)) {
+      return {
+        ok: false,
+        error: 'Las técnicas de PARADA son exclusivas de porteros (POR).',
+      };
+    }
+
     if (!acc.unlockedHissatsuIds!.includes(commandId)) {
       return { ok: false, error: 'Primero desbloquea esta supertécnica en tu biblioteca.' };
     }
@@ -659,6 +674,43 @@ export class AccountStore {
     acc.extraHissatsu![key] = current.slice(0, MAX_EXTRA_HISSATSU_SLOTS);
     this.persist();
     return { ok: true };
+  }
+
+  /**
+   * Limpia automáticamente cualquier técnica de PARADA que haya quedado equipada
+   * en huecos extra de jugadores de campo (DEF/MC/DEL).
+   */
+  public sanitizeExtraHissatsuByRole(
+    playersByRomId: ReadonlyMap<number, RomPlayer>,
+    hissatsuByRomId: ReadonlyMap<number, { readonly type: string }>,
+  ): boolean {
+    const acc = this.getActiveAccount();
+    if (!acc?.extraHissatsu) {
+      return false;
+    }
+    let changed = false;
+    for (const [romIdKey, list] of Object.entries(acc.extraHissatsu)) {
+      const player = playersByRomId.get(Number(romIdKey));
+      if (!player || player.role === 'POR') {
+        continue;
+      }
+      const filtered = list.filter((cid) => {
+        const h = hissatsuByRomId.get(cid);
+        return !h || isHissatsuTypeAllowedForRole(player.role, h.type);
+      });
+      if (filtered.length !== list.length) {
+        changed = true;
+        if (filtered.length === 0) {
+          delete acc.extraHissatsu[romIdKey];
+        } else {
+          acc.extraHissatsu[romIdKey] = filtered;
+        }
+      }
+    }
+    if (changed) {
+      this.persist();
+    }
+    return changed;
   }
 
   /**

@@ -8,6 +8,7 @@ import {
   TRAINABLE_STAT_KEYS,
   TRAINABLE_STAT_LABELS,
   getDefaultTradeoffPair,
+  isHissatsuTypeAllowedForRole,
   sumTrainingAlloc,
 } from '../core/accountStore';
 import type { AccountStore, TrainableStatKey, UserAccountProfile } from '../core/accountStore';
@@ -118,6 +119,9 @@ export class AppShell {
   public setRomAssets(db: RomDatabase | null, spriteManifest: RomSpriteManifest | null): void {
     this.db = db;
     this.spriteManifest = spriteManifest;
+    if (db) {
+      this.store.sanitizeExtraHissatsuByRole(db.playersByRomId, db.hissatsuByRomId);
+    }
     this.render();
   }
 
@@ -601,7 +605,12 @@ export class AppShell {
       this.editingExtraHissatsuSlot = null;
     }
 
+    this.store.sanitizeExtraHissatsuByRole(db.playersByRomId, db.hissatsuByRomId);
     const selectedRomPlayer = db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
+    const isGk = selectedRomPlayer?.role === 'POR';
+    if (!isGk && this.hissatsuTypeFilter === 'PARADA') {
+      this.hissatsuTypeFilter = 'ALL';
+    }
     const extraIds = selectedRomPlayer ? this.store.getExtraHissatsu(selectedRomPlayer.romId) : [];
     const expProg = selectedRomPlayer ? this.store.getPlayerExp(selectedRomPlayer.romId) : { exp: 0, bonusLevels: 0 };
     const effectiveLv = Math.min(99, activeSquad.level + expProg.bonusLevels);
@@ -619,10 +628,11 @@ export class AppShell {
     const baseCommandSet = new Set(selectedRomPlayer?.learnset.map((l) => l.commandId) ?? []);
     const q = this.hissatsuSearchQuery.trim().toLowerCase();
     const pickerList =
-      this.editingExtraHissatsuSlot !== null
+      this.editingExtraHissatsuSlot !== null && selectedRomPlayer
         ? db.hissatsu
             .filter((h) => {
               if (h.element === null) return false;
+              if (!isHissatsuTypeAllowedForRole(selectedRomPlayer.role, h.type)) return false;
               if (this.hissatsuTypeFilter !== 'ALL' && h.type !== this.hissatsuTypeFilter) return false;
               if (q && !h.name.toLowerCase().includes(q)) return false;
               return true;
@@ -741,11 +751,11 @@ export class AppShell {
                                 value="${escapeHtml(this.hissatsuSearchQuery)}"
                               />
                               <select class="menu-select" data-role="hissatsu-type-filter">
-                                <option value="ALL" ${this.hissatsuTypeFilter === 'ALL' ? 'selected' : ''}>Todos tipos</option>
+                                <option value="ALL" ${this.hissatsuTypeFilter === 'ALL' ? 'selected' : ''}>${isGk ? 'Todos tipos (incl. PARADA)' : 'Todos de campo'}</option>
                                 <option value="TIRO" ${this.hissatsuTypeFilter === 'TIRO' ? 'selected' : ''}>TIRO</option>
                                 <option value="REGATE" ${this.hissatsuTypeFilter === 'REGATE' ? 'selected' : ''}>REGATE</option>
                                 <option value="BLOQUEO" ${this.hissatsuTypeFilter === 'BLOQUEO' ? 'selected' : ''}>BLOQUEO</option>
-                                <option value="PARADA" ${this.hissatsuTypeFilter === 'PARADA' ? 'selected' : ''}>PARADA</option>
+                                ${isGk ? `<option value="PARADA" ${this.hissatsuTypeFilter === 'PARADA' ? 'selected' : ''}>PARADA (POR)</option>` : ''}
                               </select>
                               <button type="button" class="menu-btn menu-btn--small" data-action="CLOSE_EXTRA_PICKER">Cerrar</button>
                             </div>
@@ -808,7 +818,7 @@ export class AppShell {
                             ? '<span class="sprite-fallback-tag">EXTRA</span>'
                             : '';
                         const cutsceneTag =
-                          tech.animBaseId === 100020
+                          tech.animBaseId && tech.animBaseId !== 100750 && tech.animBaseId !== 100890
                             ? '<span class="sprite-ok-tag">🎬 3D</span>'
                             : '';
                         return `
@@ -1296,12 +1306,18 @@ export class AppShell {
         const cmdId = Number(btn.dataset.unlockExtraCmd);
         const romPlayer = this.db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
         if (!romPlayer || !Number.isInteger(cmdId)) return;
+        const romTech = this.db.hissatsuByRomId.get(cmdId);
+        if (romTech && !isHissatsuTypeAllowedForRole(romPlayer.role, romTech.type)) {
+          this.hissatsuFeedback = 'Las técnicas de PARADA son exclusivas de porteros (POR).';
+          this.render();
+          return;
+        }
         const unl = this.store.unlockHissatsu(cmdId, HISSATSU_UNLOCK_COST);
         if (!unl.ok) {
           this.hissatsuFeedback = unl.error ?? 'No se pudo desbloquear.';
         } else {
-          const eq = this.store.equipExtraHissatsu(romPlayer, this.editingExtraHissatsuSlot, cmdId);
-          const tName = this.db.hissatsuByRomId.get(cmdId)?.name ?? `#${cmdId}`;
+          const eq = this.store.equipExtraHissatsu(romPlayer, this.editingExtraHissatsuSlot, cmdId, romTech?.type);
+          const tName = romTech?.name ?? `#${cmdId}`;
           this.hissatsuFeedback = eq.ok
             ? `🔓 ${tName} desbloqueada y equipada en ${romPlayer.shortName}.`
             : (eq.error ?? 'Desbloqueada.');
@@ -1317,8 +1333,9 @@ export class AppShell {
         const cmdId = Number(btn.dataset.equipExtraCmd);
         const romPlayer = this.db.playersByRomId.get(this.selectedHissatsuPlayerRomId);
         if (!romPlayer || !Number.isInteger(cmdId)) return;
-        const eq = this.store.equipExtraHissatsu(romPlayer, this.editingExtraHissatsuSlot, cmdId);
-        const tName = this.db.hissatsuByRomId.get(cmdId)?.name ?? `#${cmdId}`;
+        const romTech = this.db.hissatsuByRomId.get(cmdId);
+        const eq = this.store.equipExtraHissatsu(romPlayer, this.editingExtraHissatsuSlot, cmdId, romTech?.type);
+        const tName = romTech?.name ?? `#${cmdId}`;
         this.hissatsuFeedback = eq.ok
           ? `✅ ${tName} equipada en hueco extra de ${romPlayer.shortName}.`
           : (eq.error ?? 'No se pudo equipar.');

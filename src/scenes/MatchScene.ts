@@ -14,7 +14,14 @@ import {
   resolveShotBlock,
   resolveShotDuel,
 } from '../core/duelEngine';
-import type { DuelChoice, Hissatsu, ShotChoice, ShotDuelOptions } from '../core/duelEngine';
+import type {
+  DuelChoice,
+  DuelResult,
+  Hissatsu,
+  ShotChoice,
+  ShotDuelOptions,
+  ShotDuelResult,
+} from '../core/duelEngine';
 import { defaultHissatsuProgress } from '../core/hissatsuProgress';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import {
@@ -41,9 +48,10 @@ import type {
   RomSpriteManifest,
   SpriteAnimName,
 } from '../data/romDatabase';
-import type { Cutscene3DOverlay } from '../ui/Cutscene3DOverlay';
+import type { Cutscene3DOverlay, CutsceneBranch } from '../ui/Cutscene3DOverlay';
 import type { DuelOverlay } from '../ui/DuelOverlay';
-import type { TopScreenHud } from '../ui/TopScreenHud';
+import { loadCutsceneFrequencyMode } from '../ui/TopScreenHud';
+import type { CutsceneFrequencyMode, TopScreenHud } from '../ui/TopScreenHud';
 import { PlayerEntity } from './PlayerEntity';
 import type { AutoMoveTarget } from './PlayerEntity';
 
@@ -167,6 +175,7 @@ export class MatchScene extends Phaser.Scene {
   private spriteManifest: RomSpriteManifest | null = null;
   private activePresetId: PvpPresetId = 'balanced';
   private activeTactic: TeamTactic = 'balanced';
+  private cutsceneMode: CutsceneFrequencyMode = loadCutsceneFrequencyMode();
   private activeMatchSetup: PvpMatchSetup | null = null;
   private setupToken = 0;
   private readonly hissatsuProgress = defaultHissatsuProgress;
@@ -285,6 +294,9 @@ export class MatchScene extends Phaser.Scene {
       if (this.isMatchReady && !this.isDuelActive) {
         this.openBenchOverlay('pause');
       }
+    });
+    this.topHud?.onCutsceneModeChange((mode) => {
+      this.cutsceneMode = mode;
     });
 
     // 5. Configurar controles: 1º Clic portería (Tiro), 2º Jugador azul (Ruta), 3º Césped (Pase)
@@ -1252,17 +1264,44 @@ export class MatchScene extends Phaser.Scene {
     defenderChoice: DuelChoice,
     userRole: 'attacker' | 'defender',
   ): void {
+    // Regla IE2: resolvemos primero el ganador y reproducimos ÚNICAMENTE la cinemática de la técnica ganadora.
+    const result = resolveDuel(
+      attacker.profile,
+      defender.profile,
+      attackerChoice,
+      defenderChoice,
+    );
+
     const runFieldDuelSequence = async (): Promise<void> => {
-      if (attackerChoice.action === 'SUPERTECNICA' && attackerChoice.hissatsu) {
-        await this.playTechCutscene(attacker, attackerChoice.hissatsu, defender);
-      }
-      if (this.isSceneShutdown) return;
-      if (defenderChoice.action === 'SUPERTECNICA' && defenderChoice.hissatsu) {
-        await this.playTechCutscene(defender, defenderChoice.hissatsu, attacker);
+      if (
+        result.winner === 'attacker' &&
+        attackerChoice.action === 'SUPERTECNICA' &&
+        attackerChoice.hissatsu
+      ) {
+        await this.playTechCutscene(attacker, attackerChoice.hissatsu, {
+          opponent: defender,
+          category: 'field',
+        });
+      } else if (
+        result.winner === 'defender' &&
+        defenderChoice.action === 'SUPERTECNICA' &&
+        defenderChoice.hissatsu
+      ) {
+        await this.playTechCutscene(defender, defenderChoice.hissatsu, {
+          opponent: attacker,
+          category: 'field',
+        });
       }
       if (this.isSceneShutdown) return;
 
-      this.resolveAndShowFieldDuel(attacker, defender, attackerChoice, defenderChoice, userRole);
+      this.resolveAndShowFieldDuel(
+        attacker,
+        defender,
+        attackerChoice,
+        defenderChoice,
+        userRole,
+        result,
+      );
     };
 
     void runFieldDuelSequence();
@@ -1274,13 +1313,16 @@ export class MatchScene extends Phaser.Scene {
     attackerChoice: DuelChoice,
     defenderChoice: DuelChoice,
     userRole: 'attacker' | 'defender',
+    precomputedResult?: DuelResult,
   ): void {
-    const result = resolveDuel(
-      attacker.profile,
-      defender.profile,
-      attackerChoice,
-      defenderChoice,
-    );
+    const result =
+      precomputedResult ??
+      resolveDuel(
+        attacker.profile,
+        defender.profile,
+        attackerChoice,
+        defenderChoice,
+      );
 
     applyDuelResourceCosts(attacker.profile, defender.profile, result);
 
@@ -1443,12 +1485,46 @@ export class MatchScene extends Phaser.Scene {
     return bestDefender;
   }
 
+  private getNearestTeammates(actor: PlayerEntity, count = 2): number[] {
+    const squad = actor.team === 'player' ? this.bluePlayers : this.redPlayers;
+    const candidates = squad
+      .filter((p) => p !== actor && p.profile.romId !== undefined)
+      .sort((a, b) => {
+        // Priorizar jugadores de campo sobre el portero para combinaciones de ataque/defensa
+        const aGk = a.role === 'POR' ? 1 : 0;
+        const bGk = b.role === 'POR' ? 1 : 0;
+        if (aGk !== bGk) return aGk - bGk;
+        const da = Math.hypot(a.x - actor.x, a.y - actor.y);
+        const db = Math.hypot(b.x - actor.x, b.y - actor.y);
+        return da - db;
+      });
+    return candidates
+      .slice(0, count)
+      .map((p) => p.profile.romId!)
+      .filter((id) => Number.isInteger(id));
+  }
+
+  private shouldPlayCutscene(category: 'shot' | 'save' | 'field' | 'block'): boolean {
+    if (this.cutsceneMode === 'off') {
+      return false;
+    }
+    if (this.cutsceneMode === 'shots_saves') {
+      return category === 'shot' || category === 'save';
+    }
+    return true;
+  }
+
   private async playTechCutscene(
     actor: PlayerEntity,
-    tech?: Hissatsu,
-    opponent?: PlayerEntity,
+    tech: Hissatsu | undefined,
+    opts: {
+      readonly opponent?: PlayerEntity;
+      readonly category: 'shot' | 'save' | 'field' | 'block';
+      readonly branch?: CutsceneBranch;
+      readonly subtitle?: string;
+    },
   ): Promise<void> {
-    if (!this.cutsceneOverlay || !tech) {
+    if (!this.cutsceneOverlay || !tech || !this.shouldPlayCutscene(opts.category)) {
       return;
     }
     const animBaseId = tech.animBaseId ?? null;
@@ -1461,12 +1537,16 @@ export class MatchScene extends Phaser.Scene {
       animBaseId,
       hissatsuRomId: tech.romId,
       title: getHissatsuDisplayName(tech),
+      subtitle: opts.subtitle,
       actorName: actor.playerName,
       actorRomId: actor.profile.romId,
       actorKit: actor.team === 'player' ? 'home' : 'away',
-      opponentRomId: opponent?.profile.romId,
-      opponentKit: opponent ? (opponent.team === 'player' ? 'home' : 'away') : undefined,
+      allyRomIds: this.getNearestTeammates(actor, 2),
+      opponentRomId: opts.opponent?.profile.romId,
+      opponentKit: opts.opponent ? (opts.opponent.team === 'player' ? 'home' : 'away') : undefined,
+      opponentAllyRomIds: opts.opponent ? this.getNearestTeammates(opts.opponent, 2) : undefined,
       elementLabel: tech.element,
+      branch: opts.branch ?? 'main',
     });
   }
 
@@ -1477,7 +1557,7 @@ export class MatchScene extends Phaser.Scene {
     if (!choice.isHissatsu || !choice.hissatsu) {
       return;
     }
-    await this.playTechCutscene(shooter, choice.hissatsu);
+    await this.playTechCutscene(shooter, choice.hissatsu, { category: 'shot' });
   }
 
   private animateShotFlight(
@@ -1639,7 +1719,10 @@ export class MatchScene extends Phaser.Scene {
               );
               const finishAiBlock = async (): Promise<void> => {
                 if (aiBlockChoice.isHissatsu && aiBlockChoice.hissatsu) {
-                  await this.playTechCutscene(rivalBlocker, aiBlockChoice.hissatsu, shooter);
+                  await this.playTechCutscene(rivalBlocker, aiBlockChoice.hissatsu, {
+                    opponent: shooter,
+                    category: 'block',
+                  });
                 }
                 if (this.isSceneShutdown) return;
 
@@ -1816,7 +1899,10 @@ export class MatchScene extends Phaser.Scene {
 
               const finishBlueBlock = async (): Promise<void> => {
                 if (blockChoice.isHissatsu && blockChoice.hissatsu) {
-                  await this.playTechCutscene(blueBlocker, blockChoice.hissatsu, shooter);
+                  await this.playTechCutscene(blueBlocker, blockChoice.hissatsu, {
+                    opponent: shooter,
+                    category: 'block',
+                  });
                 }
                 if (this.isSceneShutdown) return;
 
@@ -1897,9 +1983,26 @@ export class MatchScene extends Phaser.Scene {
     isPlayerShooting: boolean,
     options: ShotDuelOptions = {},
   ): void {
+    // Resolver primero el resultado del tiro vs parada para elegir rama `main` (parada) o `fail` (ruptura/gol)
+    const result = resolveShotDuel(
+      shooter.profile,
+      keeper.profile,
+      shooterChoice,
+      keeperChoice,
+      distanceToGoal,
+      Math.random,
+      options,
+    );
+
     const runKeeperAndResolve = async (): Promise<void> => {
-      if (keeperChoice.isHissatsu && keeperChoice.hissatsu) {
-        await this.playTechCutscene(keeper, keeperChoice.hissatsu);
+      // Si el portero DETIENE el tiro con supertécnica, reproducimos su animación de parada exitosa aquí.
+      // Si es GOL y el portero usó supertécnica, reproduciremos su rama `fail` (ruptura) justo antes del cartel ¡GOOOOL!
+      if (!result.isGoal && keeperChoice.isHissatsu && keeperChoice.hissatsu) {
+        await this.playTechCutscene(keeper, keeperChoice.hissatsu, {
+          opponent: shooter,
+          category: 'save',
+          branch: 'main',
+        });
       }
       if (this.isSceneShutdown) return;
 
@@ -1911,6 +2014,7 @@ export class MatchScene extends Phaser.Scene {
         distanceToGoal,
         isPlayerShooting,
         options,
+        result,
       );
     };
     void runKeeperAndResolve();
@@ -1924,16 +2028,19 @@ export class MatchScene extends Phaser.Scene {
     distanceToGoal: number,
     isPlayerShooting: boolean,
     options: ShotDuelOptions = {},
+    precomputedResult?: ShotDuelResult,
   ): void {
-    const result = resolveShotDuel(
-      shooter.profile,
-      keeper.profile,
-      shooterChoice,
-      keeperChoice,
-      distanceToGoal,
-      Math.random,
-      options,
-    );
+    const result =
+      precomputedResult ??
+      resolveShotDuel(
+        shooter.profile,
+        keeper.profile,
+        shooterChoice,
+        keeperChoice,
+        distanceToGoal,
+        Math.random,
+        options,
+      );
 
     applyShotDuelResourceCosts(shooter.profile, keeper.profile, result);
 
@@ -2002,24 +2109,39 @@ export class MatchScene extends Phaser.Scene {
 
     const finalize = (): void => {
       if (result.isGoal && this.duelOverlay) {
-        this.shotConeGraphics.clear();
-        this.topHud?.hideDuel();
-        this.duelOverlay.showGoalCelebration(
-          {
-            scorer: shooter.profile,
-            homeTeamName: this.activeMatchSetup?.homeTeamName ?? 'RAIMON',
-            awayTeamName: this.activeMatchSetup?.awayTeamName ?? 'RIVAL',
-            homeScore: this.homeScore,
-            awayScore: this.awayScore,
-            isHomeGoal: isPlayerShooting,
-            shotTechName:
-              shooterChoice.isHissatsu && shooterChoice.hissatsu
-                ? getHissatsuDisplayName(shooterChoice.hissatsu)
-                : undefined,
-          },
-          GOAL_CELEBRATION_DISPLAY_MS,
-          resumeAfterGoalOrSave,
-        );
+        const playKeeperBreakThenCelebrate = async (): Promise<void> => {
+          // Si el tiro supera la supertécnica del portero, reproducir la rama `fail` (ruptura) justo antes de ¡GOOOOL!
+          if (keeperChoice.isHissatsu && keeperChoice.hissatsu) {
+            await this.playTechCutscene(keeper, keeperChoice.hissatsu, {
+              opponent: shooter,
+              category: 'save',
+              branch: 'fail',
+              subtitle: '¡RUPTURA!',
+            });
+          }
+          if (this.isSceneShutdown || !this.duelOverlay) {
+            return;
+          }
+          this.shotConeGraphics.clear();
+          this.topHud?.hideDuel();
+          this.duelOverlay.showGoalCelebration(
+            {
+              scorer: shooter.profile,
+              homeTeamName: this.activeMatchSetup?.homeTeamName ?? 'RAIMON',
+              awayTeamName: this.activeMatchSetup?.awayTeamName ?? 'RIVAL',
+              homeScore: this.homeScore,
+              awayScore: this.awayScore,
+              isHomeGoal: isPlayerShooting,
+              shotTechName:
+                shooterChoice.isHissatsu && shooterChoice.hissatsu
+                  ? getHissatsuDisplayName(shooterChoice.hissatsu)
+                  : undefined,
+            },
+            GOAL_CELEBRATION_DISPLAY_MS,
+            resumeAfterGoalOrSave,
+          );
+        };
+        void playKeeperBreakThenCelebrate();
         return;
       }
       resumeAfterGoalOrSave();

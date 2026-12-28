@@ -4,6 +4,36 @@ import { formatMatchClock } from '../core/matchTypes';
 import type { MatchHalf, TeamTactic } from '../core/matchTypes';
 import type { PvpPresetId } from '../data/romDatabase';
 
+export type CutsceneFrequencyMode = 'all' | 'shots_saves' | 'off';
+
+const CUTSCENE_MODE_STORAGE_KEY = 'ie2_pvp_cutscene_mode_v1';
+
+export function loadCutsceneFrequencyMode(): CutsceneFrequencyMode {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return 'all';
+  }
+  try {
+    const raw = window.localStorage.getItem(CUTSCENE_MODE_STORAGE_KEY);
+    if (raw === 'all' || raw === 'shots_saves' || raw === 'off') {
+      return raw;
+    }
+  } catch {
+    // ignore
+  }
+  return 'all';
+}
+
+export function saveCutsceneFrequencyMode(mode: CutsceneFrequencyMode): void {
+  if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(CUTSCENE_MODE_STORAGE_KEY, mode);
+  } catch {
+    // ignore
+  }
+}
+
 export interface TopScreenHudState {
   homeName: string;
   awayName: string;
@@ -87,6 +117,7 @@ export class TopScreenHud {
   private readonly centerCamBtn: HTMLButtonElement;
   private readonly longShotBtn: HTMLButtonElement;
   private readonly benchBtn: HTMLButtonElement;
+  private readonly cutsceneModeSelect: HTMLSelectElement;
 
   private lastSelectedProfileId: string | null = null;
   private lastSelectedHasLongShot = false;
@@ -95,6 +126,7 @@ export class TopScreenHud {
   private centerCamHandler: (() => void) | null = null;
   private longShotHandler: (() => void) | null = null;
   private benchOpenHandler: (() => void) | null = null;
+  private cutsceneModeHandler: ((mode: CutsceneFrequencyMode) => void) | null = null;
   private evoToastTimer: number | null = null;
 
   constructor(
@@ -106,6 +138,7 @@ export class TopScreenHud {
     const initialPreset: PvpPresetId = initialState.presetId ?? 'balanced';
     const initialTactic: TeamTactic = initialState.tactic ?? 'balanced';
     const initialHalf: MatchHalf = initialState.half ?? 1;
+    const initialCutsceneMode: CutsceneFrequencyMode = loadCutsceneFrequencyMode();
 
     container.innerHTML = `
       <div class="hud-top-bar">
@@ -168,6 +201,17 @@ export class TopScreenHud {
           >
             🔄 Cambios
           </button>
+
+          <select
+            class="hud-cutscene-select"
+            data-role="cutscene-mode-select"
+            aria-label="Frecuencia de cinemáticas 3D"
+            title="Frecuencia de cinemáticas 3D"
+          >
+            <option value="all" ${initialCutsceneMode === 'all' ? 'selected' : ''}>🎬 3D: Todas</option>
+            <option value="shots_saves" ${initialCutsceneMode === 'shots_saves' ? 'selected' : ''}>🎬 3D: Tiros/Par.</option>
+            <option value="off" ${initialCutsceneMode === 'off' ? 'selected' : ''}>🎬 3D: Off</option>
+          </select>
 
           <div class="hud-preset-controls">
             <div class="hud-preset-meta">
@@ -260,6 +304,10 @@ export class TopScreenHud {
       '[data-role="longshot-btn"]',
     ) as HTMLButtonElement;
     this.benchBtn = this.requireElement(container, '[data-role="bench-btn"]') as HTMLButtonElement;
+    this.cutsceneModeSelect = this.requireElement(
+      container,
+      '[data-role="cutscene-mode-select"]',
+    ) as HTMLSelectElement;
 
     // Evitar que clics sobre los botones flotantes se propaguen al canvas de Phaser
     const stopCanvasLeak = (ev: Event): void => {
@@ -305,6 +353,21 @@ export class TopScreenHud {
     this.benchBtn.addEventListener('click', () => {
       this.benchOpenHandler?.();
     });
+
+    this.cutsceneModeSelect.addEventListener('change', () => {
+      const mode = this.cutsceneModeSelect.value as CutsceneFrequencyMode;
+      saveCutsceneFrequencyMode(mode);
+      this.cutsceneModeHandler?.(mode);
+    });
+  }
+
+  public onCutsceneModeChange(handler: (mode: CutsceneFrequencyMode) => void): void {
+    this.cutsceneModeHandler = handler;
+  }
+
+  public setCutsceneMode(mode: CutsceneFrequencyMode): void {
+    this.cutsceneModeSelect.value = mode;
+    saveCutsceneFrequencyMode(mode);
   }
 
   public onPresetChange(handler: (presetId: PvpPresetId) => void): void {

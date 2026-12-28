@@ -1,27 +1,35 @@
-"""Exportador 3D generalizable y modular para Inazuma Eleven 2 (NDS -> glTF 2.0 + JSON).
+"""Exportador 3D generalizable, modular y multi-actor para Inazuma Eleven 2 (NDS -> glTF 2.0 + JSON).
 
-NO toca nada de src/. Exporta por separado (en public/assets/ie2/, ignorado por .gitignore):
+Exporta por separado en public/assets/ie2/ (ignorado por .gitignore):
   1. Modelos modulares de jugador (`public/assets/ie2/models3d/player_<romId>_<kit>.glb`):
        - Esqueleto unificado de 22 huesos con hueso #1 normalizado a `char_root`.
        - Malla combinada de cuerpo (`psb[0]`), equipación (`ptb`), cabeza (`psh[faceId*100]`),
          cara (`psf[faceId*100]` acoplada a `head`) y botas (`pss[10]`), SIN animación embebida.
   2. Cinemáticas por técnica (`public/assets/ie2/cutscenes/<animBaseId>/`):
        - `actor_anim.glb`  : esqueleto de 22 huesos (`char_root`) + clip `BCA0` de `pcm.pkb`.
-       - `effect_<i>.glb`  : capas de efecto `eff.pkb` (`BMD0` + `BCA0`) + `textures/*.png`.
+       - `effect_<i>.glb`  : TODAS las capas de efecto `eff.pkb` (`BMD0` + `BCA0`) + `textures/*.png`.
        - `ball.glb`        : balón `ball0010.nsbmd` + animación `bal_pac.pkb` (si existe).
-       - `tracks.json`     : cortes sincronizados `CTB\\0` (cámara, actor principal, rival opcional,
-                             balón y efectos), keyframes de cámara `cmr.pkb`, `BMA0`, `BTP0` y billboards.
-  3. Manifiesto maestro (`public/assets/ie2/cutscenes/manifest.json`) para lookup instantáneo sin 404.
+       - `tracks.json`     :
+           * Cortes maestros sincronizados `CTB\\0` (rama principal + rama `fail` de ruptura de portero).
+           * Pistas multi-actor (`at_s0..2`, `at_b0..1`, `df_s0..3`, `df_b0..1`) del mismo `BCA0`.
+           * Keyframes de cámara `cmr.pkb` (`eye`, `lookat`, `rollTrans`).
+           * Animaciones `BMA0` (color difuso + opacidad), `BTA0` (`SRT0` UV scroll/scale/rot),
+             `BTP0` (flipbook texturas), nodos billboard (`BB` y `BBY`) y flags exactos de `TEX0`/`BMD0`.
+  3. Manifiesto maestro (`public/assets/ie2/cutscenes/manifest.json`) con `actorCount`,
+     `hasDefender`, `hasKeeperFail`, `romIdOverrides` (incluyendo variantes `...9` y Darren) y `models3d`.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import re
 import struct
 import sys
+import tempfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 import numpy as np
 from PIL import Image
@@ -39,73 +47,19 @@ DEFAULT_PUBLIC_DIR = PROJECT_ROOT / "public"
 MODELS3D_DIR = DEFAULT_PUBLIC_DIR / "assets" / "ie2" / "models3d"
 CUTSCENES_DIR = DEFAULT_PUBLIC_DIR / "assets" / "ie2" / "cutscenes"
 
-# Técnicas con variantes de color (ej. Mark dorada vs Darren azul en eff1 vs eff2)
-VARIANT_ONLY_ANIM_IDS = {103000, 103210}
+# Técnicas con variantes de color en eff.pkb (Mark dorada vs Darren azul):
+#   103000 Mano celestial: variante 0 = [01], variante 1 = [02]
+#   103210 Mano mágica   : variante 0 = [01, 10], variante 1 = [02, 11]
+VARIANT_GROUP_SUFFIXES: Dict[int, List[List[int]]] = {
+    103000: [[1], [2]],
+    103210: [[1, 10], [2, 11]],
+}
 
-# Overrides de variantes de romId en command.dat (Darren usa eff2 de Mark!)
-ROM_ID_OVERRIDES: Dict[str, Dict[str, Any]] = {
+# Overrides explícitos por romId de command.dat (Darren usa variante 1 azul de Mark)
+BASE_ROM_ID_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "187": {"animBaseId": 103000, "effectVariant": 1, "name": "Mano celestial (Bosque)"},
     "186": {"animBaseId": 103210, "effectVariant": 1, "name": "Mano mágica (Bosque)"},
 }
-
-# Lote amplio de técnicas individuales (1 jugador) presentes en las 4 plantillas y rivales IA
-DEFAULT_SOLO_BATCH_CMDS: Sequence[int] = (
-    # TIRO (17)
-    143,  # Tornado de fuego (100020)
-    141,  # Remate dragón (100050)
-    152,  # Tiro giratorio (100120)
-    153,  # Tiro del cometa (100130)
-    203,  # Sabiduría divina (100330)
-    217,  # Tornado oscuro (100420)
-    261,  # Ventisca eterna (100430)
-    262,  # Tormenta de fuego (100440)
-    263,  # Remate tsunami (100450)
-    266,  # Arco iris luminoso (100480)
-    267,  # Astro remate (100490)
-    306,  # Cañón de meteoritos (100500)
-    276,  # Aullido de lobo (100610)
-    277,  # Pingüino emp. n.º1 (100620)
-    308,  # Llamarada atómica (100830)
-    296,  # Remate guiverno (100870)
-    309,  # Balón iceberg (100970)
-    # PARADA (12)
-    162,  # Mano celestial (103000 - dorada Mark + variante 1 azul Darren)
-    163,  # Escudo de fuerza (103010)
-    164,  # Despeje de fuego (103020)
-    165,  # Campo de fuerza (103030)
-    172,  # Escudo de fuerza total (103110)
-    182,  # Mano mágica (103210 - Mark + variante 1 Darren)
-    401,  # Manos infinitas (103230)
-    407,  # Colmillo de pantera (103290)
-    419,  # Agujero de gusano (103410)
-    420,  # Muro dimensional (103420)
-    422,  # Superpuño invencible (103440)
-    424,  # Bloque de hielo (103460)
-    # BLOQUEO (11)
-    120,  # El muro (102000)
-    122,  # Barrido defensivo (102010)
-    127,  # Ciclón (102060)
-    133,  # Corte giratorio (102120)
-    362,  # Paisaje helado (102230)
-    363,  # Defensa múltiple (102240)
-    366,  # Torre inexpugnable (102270)
-    372,  # Corte volcánico (102330)
-    383,  # Aplanadora (102450)
-    387,  # Campo torbellino (102490)
-    389,  # Rompehielos (102510)
-    # REGATE (11)
-    101,  # Regate múltiple (101000)
-    102,  # Entrada huracán (101010)
-    104,  # Espejismo de balón (101030)
-    105,  # Acelerón (101040)
-    107,  # Corte flamígero (101060)
-    210,  # Hora celestial (101190)
-    323,  # Avance flamígero (101260)
-    325,  # Regate aurora (101280)
-    337,  # Teleportación (101400)
-    338,  # Lluvia de meteoros (101410)
-    339,  # Cruz del Sur (101420)
-)
 
 # Jugadores de los 4 slots por defecto + rivales IA + Gus Martin
 DEFAULT_3D_PLAYERS: Sequence[Tuple[int, str]] = (
@@ -136,14 +90,19 @@ KIT_PTB_IDS = {
     ("away", True): 202,
 }
 
+# Directorio temporal privado para helpers de parseo
+_TMP_DIR = SCRIPT_DIR / "dump" / "_tmp"
+
+
+def _tmp_file(name: str, data: bytes) -> Path:
+    _TMP_DIR.mkdir(parents=True, exist_ok=True)
+    p = _TMP_DIR / name
+    p.write_bytes(data)
+    return p
+
 
 def _parse_bmd0_bytes(data: bytes, ext_tex: Optional[Dict[str, eft.DecodedTexture]] = None) -> eft.ParsedModel:
-    """Wrapper en memoria sobre parse_bmd0 usando archivo temporal mínimo no necesario: reescribe lectura directa."""
-    # Reutilizamos parse_bmd0 escribiendo a un BytesIO-like? parse_bmd0 lee Path.read_bytes() -> use helper temp path
-    tmp = SCRIPT_DIR / "dump" / "_tmp_parse.bin"
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_bytes(data)
-    return eft.parse_bmd0(tmp, external_textures=ext_tex)
+    return eft.parse_bmd0(_tmp_file("_bmd.bin", data), external_textures=ext_tex)
 
 
 def _decode_btx0_bytes(data: bytes) -> Dict[str, eft.DecodedTexture]:
@@ -159,31 +118,181 @@ def _parse_bca0_bytes(
     data: bytes,
     rest_nodes: List[eft.NodeRest],
 ) -> Tuple[str, int, List[List[Tuple[Tuple[float, float, float], np.ndarray, Tuple[float, float, float]]]]]:
-    tmp = SCRIPT_DIR / "dump" / "_tmp_anim.bin"
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_bytes(data)
-    return eft.parse_bca0(tmp, rest_nodes)
+    return eft.parse_bca0(_tmp_file("_bca.bin", data), rest_nodes)
 
 
 def _parse_bma0_bytes(data: bytes) -> Dict[str, Any]:
-    tmp = SCRIPT_DIR / "dump" / "_tmp_bma.bin"
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_bytes(data)
-    return eft.parse_bma0(tmp)
+    return eft.parse_bma0(_tmp_file("_bma.bin", data))
 
 
 def _parse_btp0_bytes(data: bytes) -> Dict[str, Any]:
-    tmp = SCRIPT_DIR / "dump" / "_tmp_btp.bin"
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_bytes(data)
-    return eft.parse_btp0(tmp)
+    return eft.parse_btp0(_tmp_file("_btp.bin", data))
 
 
 def _parse_ctb_bytes(data: bytes) -> List[Dict[str, Any]]:
-    tmp = SCRIPT_DIR / "dump" / "_tmp_ctb.bin"
-    tmp.parent.mkdir(parents=True, exist_ok=True)
-    tmp.write_bytes(data)
-    return eft.parse_ctb_cuts(tmp)
+    return eft.parse_ctb_cuts(_tmp_file("_ctb.bin", data))
+
+
+# ---------------------------------------------------------------------------
+# Parser BTA0 (SRT0) — Animaciones UV (scaleS, scaleT, rot, transS, transT)
+# ---------------------------------------------------------------------------
+
+def _sample_bta_scalar(
+    data: bytes,
+    clip_off: int,
+    info: int,
+    val_or_ofs: int,
+    num_frames: int,
+) -> Any:
+    """Devuelve float constante o lista de floats por frame (fx32 o fx16)."""
+    is_const = bool(info & 0x20000000)
+    if is_const:
+        v = struct.unpack("<i", struct.pack("<I", val_or_ofs))[0] / 4096.0
+        return round(v, 4)
+
+    is_fx16 = bool(info & 0x10000000)
+    step = 1 << ((info >> 30) & 3)
+    last_i = info & 0x1FFF
+    base = clip_off + val_or_ofs
+    stride = 2 if is_fx16 else 4
+    data_len = len(data)
+
+    def read_elem(idx: int) -> float:
+        off = base + idx * stride
+        if off + stride > data_len:
+            return 0.0
+        if is_fx16:
+            return struct.unpack_from("<h", data, off)[0] / 4096.0
+        return struct.unpack_from("<i", data, off)[0] / 4096.0
+
+    out: List[float] = []
+    for f in range(num_frames):
+        if step == 1:
+            v = read_elem(f)
+        elif f >= last_i:
+            v = read_elem((last_i // step) + (f - last_i))
+        else:
+            q = f // step
+            rem = f % step
+            v0 = read_elem(q)
+            v = v0 if rem == 0 else v0 + (read_elem(q + 1) - v0) * (rem / step)
+        out.append(round(v, 4))
+
+    if len(set(out)) <= 1:
+        return out[0] if out else 0.0
+    return out
+
+
+def _sample_bta_rot(
+    data: bytes,
+    clip_off: int,
+    info: int,
+    val_or_ofs: int,
+    num_frames: int,
+) -> Any:
+    """Decodifica rotación UV SRT0 (pares sin/cos fx12 -> ángulo en radianes)."""
+    is_const = bool(info & 0x20000000)
+    if is_const:
+        s16 = struct.unpack("<h", struct.pack("<H", val_or_ofs & 0xFFFF))[0] / 4096.0
+        c16 = struct.unpack("<h", struct.pack("<H", (val_or_ofs >> 16) & 0xFFFF))[0] / 4096.0
+        return round(math.atan2(s16, c16), 4)
+
+    step = 1 << ((info >> 30) & 3)
+    last_i = info & 0x1FFF
+    base = clip_off + val_or_ofs
+    data_len = len(data)
+
+    def read_ang(idx: int) -> float:
+        off = base + idx * 4
+        if off + 4 > data_len:
+            return 0.0
+        s16, c16 = struct.unpack_from("<hh", data, off)
+        return math.atan2(s16 / 4096.0, c16 / 4096.0)
+
+    out: List[float] = []
+    for f in range(num_frames):
+        if step == 1:
+            ang = read_ang(f)
+        elif f >= last_i:
+            ang = read_ang((last_i // step) + (f - last_i))
+        else:
+            q = f // step
+            rem = f % step
+            a0 = read_ang(q)
+            if rem == 0:
+                ang = a0
+            else:
+                a1 = read_ang(q + 1)
+                diff = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi
+                ang = a0 + diff * (rem / step)
+        out.append(round(ang, 4))
+
+    if len(set(out)) <= 1:
+        return out[0] if out else 0.0
+    return out
+
+
+def parse_bta0_bytes(data: bytes) -> Dict[str, Any]:
+    """Parsea un bloque BTA0 (SRT0) devolviendo pistas compactas por material."""
+    if len(data) < 20 or data[:4] != b"BTA0":
+        return {"frames": 0, "materials": {}}
+    srt0_off = struct.unpack_from("<I", data, 16)[0]
+    clips = eft.parse_res_dict(data, srt0_off + 8)
+    if not clips:
+        return {"frames": 0, "materials": {}}
+    clip_name, ceb = clips[0]
+    c = srt0_off + struct.unpack_from("<I", ceb, 0)[0]
+    num_frames = struct.unpack_from("<H", data, c + 4)[0]
+    mat_dict = eft.parse_res_dict(data, c + 8)
+
+    materials_out: Dict[str, Any] = {}
+    for mname, eb in mat_dict:
+        if len(eb) < 40:
+            continue
+        pairs = [struct.unpack_from("<II", eb, i * 8) for i in range(5)]
+        scale_s = _sample_bta_scalar(data, c, *pairs[0], num_frames)
+        scale_t = _sample_bta_scalar(data, c, *pairs[1], num_frames)
+        rot = _sample_bta_rot(data, c, *pairs[2], num_frames)
+        trans_s = _sample_bta_scalar(data, c, *pairs[3], num_frames)
+        trans_t = _sample_bta_scalar(data, c, *pairs[4], num_frames)
+
+        # Omitir pistas puramente identidad
+        if (
+            scale_s == 1.0
+            and scale_t == 1.0
+            and rot == 0.0
+            and trans_s == 0.0
+            and trans_t == 0.0
+        ):
+            continue
+
+        entry: Dict[str, Any] = {}
+        if scale_s != 1.0:
+            entry["scaleS"] = scale_s
+        if scale_t != 1.0:
+            entry["scaleT"] = scale_t
+        if rot != 0.0:
+            entry["rot"] = rot
+        if trans_s != 0.0:
+            entry["transS"] = trans_s
+        if trans_t != 0.0:
+            entry["transT"] = trans_t
+        if entry:
+            materials_out[mname] = entry
+
+    return {"clipName": clip_name, "frames": num_frames, "materials": materials_out}
+
+
+def undo_static_uv_transform(prim: eft.MeshPrimitive) -> None:
+    """Devuelve las UVs de una primitiva a coordenadas raw (sin tex_scale/tex_trans estáticos)
+    cuando BTA0 controla la matriz UV en runtime (en Nitro G3D, SRT0 reemplaza el SRT estático)."""
+    sx, sy = prim.material.tex_scale
+    tx, ty = prim.material.tex_trans
+    if abs(sx - 1.0) < 1e-5 and abs(sy - 1.0) < 1e-5 and abs(tx) < 1e-5 and abs(ty) < 1e-5:
+        return
+    inv_sx = (1.0 / sx) if abs(sx) > 1e-6 else 1.0
+    inv_sy = (1.0 / sy) if abs(sy) > 1e-6 else 1.0
+    prim.uvs = [((u - tx) * inv_sx, (v - ty) * inv_sy) for (u, v) in prim.uvs]
 
 
 def normalize_character_bone_names(nodes: List[eft.NodeRest]) -> List[eft.NodeRest]:
@@ -348,6 +457,7 @@ def export_player_models(
     rom_dir: Path,
     players_by_id: Dict[int, Dict[str, Any]],
     targets: Sequence[Tuple[int, str]],
+    skip_existing: bool = False,
 ) -> Tuple[List[str], List[eft.NodeRest]]:
     """Exporta los modelos modulares de jugador y devuelve (claves exportadas, esqueleto base 22 huesos)."""
     MODELS3D_DIR.mkdir(parents=True, exist_ok=True)
@@ -361,12 +471,10 @@ def export_player_models(
     shoes_dec = maybe_decompress_lz10(pss.read_by_id(10))
     shoes_model = _parse_bmd0_bytes(shoes_dec)
 
-    kit_cache: Dict[int, Dict[str, eft.DecodedTexture]] = {}
     body_by_kit: Dict[int, eft.ParsedModel] = {}
     for ptb_id in set(KIT_PTB_IDS.values()):
         raw_ptb = ptb.read_by_id(ptb_id)
         texs = _decode_btx0_bytes(maybe_decompress_lz10(raw_ptb)) if raw_ptb else {}
-        kit_cache[ptb_id] = texs
         body_by_kit[ptb_id] = _parse_bmd0_bytes(body_dec, ext_tex=texs)
 
     base_nodes = normalize_character_bone_names(body_by_kit[101].nodes)
@@ -380,6 +488,10 @@ def export_player_models(
         if key in seen:
             continue
         seen.add(key)
+        out_file = MODELS3D_DIR / f"player_{key}.glb"
+        if skip_existing and out_file.exists():
+            exported_keys.append(key)
+            continue
         p = players_by_id.get(rom_id)
         if not p:
             continue
@@ -410,40 +522,217 @@ def export_player_models(
             tobj = shoes_model.textures.get(pr.tex_name) if pr.tex_name else None
             prims.append((pr, tobj.image if tobj else None, f"shoes_{pr.material_name}"))
 
-        out_file = MODELS3D_DIR / f"player_{key}.glb"
         build_static_character_glb(out_file, base_nodes, prims)
         exported_keys.append(key)
 
     return exported_keys, base_nodes
 
 
-def _pick_main_cuts(cuts: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Filtra los cortes principales (`00_cm`, `01_cm`, ... sin sufijo de rama `_1` / `_2`)."""
-    main: List[Dict[str, Any]] = []
-    for c in cuts:
+# ---------------------------------------------------------------------------
+# Utilidades de cortes CTB\0 (multi-actor + rama éxito/fallo de portero)
+# ---------------------------------------------------------------------------
+
+_CUT_NAME_RE = re.compile(r"^(\d+)_([a-z0-9_]+?)(?:_(\d))?$")
+
+
+def _split_cmr_branches(
+    cmr_cuts_all: List[Dict[str, Any]],
+) -> Tuple[List[Dict[str, Any]], Optional[List[Dict[str, Any]]]]:
+    """Separa los cortes de cámara en:
+      - rama principal (`00_cm`, `01_cm`, ...)
+      - rama de fallo/ruptura (`fail`), combinando cortes compartidos previos + cortes `XX_cm_1`.
+    """
+    main_cuts: List[Dict[str, Any]] = []
+    fail_only_cuts: List[Dict[str, Any]] = []
+    for c in cmr_cuts_all:
         name: str = c["name"]
         parts = name.split("_")
-        # Ej: '00_cm', '01_cm' -> 2 partes; '03_cm_1' -> 3 partes (rama fail)
         if len(parts) == 2 and parts[0].isdigit():
-            main.append(c)
-    return main if main else cuts
+            main_cuts.append(c)
+        elif len(parts) == 3 and parts[0].isdigit() and parts[2] == "1":
+            fail_only_cuts.append(c)
+
+    if not main_cuts:
+        return cmr_cuts_all, None
+
+    if not fail_only_cuts:
+        return main_cuts, None
+
+    # Construir rama fail: todos los cortes principales anteriores al primer XX_cm_1 + los XX_cm_1
+    first_fail_num = min(int(c["name"].split("_")[0]) for c in fail_only_cuts)
+    fail_by_num = {int(c["name"].split("_")[0]): c for c in fail_only_cuts}
+
+    fail_branch: List[Dict[str, Any]] = []
+    for mc in main_cuts:
+        num = int(mc["name"].split("_")[0])
+        if num < first_fail_num:
+            fail_branch.append(mc)
+    for num in sorted(fail_by_num.keys()):
+        fail_branch.append(fail_by_num[num])
+
+    return main_cuts, fail_branch
 
 
-def _find_cut_by_prefix(cuts: List[Dict[str, Any]], cut_num: str, role_suffixes: Sequence[str]) -> Optional[Dict[str, Any]]:
-    for suf in role_suffixes:
-        target = f"{cut_num}_{suf}"
+def _find_role_cut(
+    cuts: List[Dict[str, Any]],
+    cut_num: str,
+    role_names: Sequence[str],
+    branch_suffix: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Busca un corte en CTB por prefijo numérico + rol, respetando sufijo de rama `_1` si existe."""
+    if branch_suffix:
+        for role in role_names:
+            target = f"{cut_num}_{role}_{branch_suffix}"
+            for c in cuts:
+                if c["name"] == target:
+                    return c
+    for role in role_names:
+        target = f"{cut_num}_{role}"
         for c in cuts:
             if c["name"] == target:
                 return c
-    # fallback: mismo prefijo numérico sin rama `_1`
-    for c in cuts:
-        if c["name"].startswith(f"{cut_num}_") and not c["name"].endswith("_1"):
-            return c
     return None
 
 
-def export_solo_hissatsu(
-    rom_dir: Path,
+def _discover_actor_slots(pcm_cuts: List[Dict[str, Any]], h_type: str) -> List[Dict[str, Any]]:
+    """Descubre todos los slots de actor reales presentes en el CTB\0 de `pcm.pkb`.
+    Descarta slots fantasma cuya duración máxima en toda la cinemática sea <= 1 frame
+    (como `00_at_b2` en Triángulo letal).
+    """
+    max_span_by_role: Dict[str, int] = {}
+    for c in pcm_cuts:
+        m = _CUT_NAME_RE.match(c["name"])
+        if not m:
+            continue
+        role = m.group(2)
+        if not (role.startswith("at_") or role.startswith("df_")):
+            continue
+        span = int(round(c["endFrame"])) - int(round(c["startFrame"]))
+        prev = max_span_by_role.get(role, -1)
+        if span > prev:
+            max_span_by_role[role] = span
+
+    # Filtrar slots reales (span >= 2 en algún corte; si todos son <=1, conservar todos)
+    active_roles = [r for r, sp in max_span_by_role.items() if sp >= 2]
+    if not active_roles:
+        active_roles = list(max_span_by_role.keys())
+
+    # En PARADA y BLOQUEO el lanzador/aliados son `df_*` y el rival `at_*`;
+    # en TIRO y REGATE el lanzador/aliados son `at_*` y el rival `df_*`.
+    ally_prefix = "df_" if h_type in ("PARADA", "BLOQUEO") else "at_"
+
+    def slot_sort_key(r: str) -> Tuple[int, int, int, str]:
+        is_opp = 0 if r.startswith(ally_prefix) else 1
+        # s0, s1, s2 antes que b0, b1, b2
+        kind_ord = 0 if "_s" in r else 1
+        idx_num = int(r[-1]) if r[-1].isdigit() else 9
+        return (is_opp, kind_ord, idx_num, r)
+
+    sorted_roles = sorted(active_roles, key=slot_sort_key)
+    ally_counter = 0
+    opp_counter = 0
+    actors: List[Dict[str, Any]] = []
+    for r in sorted_roles:
+        if r.startswith(ally_prefix):
+            actors.append({"slot": r, "side": "ally", "roleIndex": ally_counter})
+            ally_counter += 1
+        else:
+            actors.append({"slot": r, "side": "opponent", "roleIndex": opp_counter})
+            opp_counter += 1
+
+    # Caso especial: algunos bloqueos/tiros raros tienen solo un prefijo distinto al esperado
+    if ally_counter == 0 and actors:
+        actors[0]["side"] = "ally"
+        actors[0]["roleIndex"] = 0
+
+    return actors
+
+
+def _build_timeline_for_cuts(
+    cmr_branch_cuts: List[Dict[str, Any]],
+    pcm_cuts: List[Dict[str, Any]],
+    bal_cuts: List[Dict[str, Any]],
+    effects_meta: List[Dict[str, Any]],
+    actors_spec: List[Dict[str, Any]],
+    has_ball: bool,
+) -> Tuple[List[Dict[str, Any]], int]:
+    timeline: List[Dict[str, Any]] = []
+    master_cursor = 0
+    primary_slot = next((a["slot"] for a in actors_spec if a["side"] == "ally" and a["roleIndex"] == 0), None)
+    opp_slot = next((a["slot"] for a in actors_spec if a["side"] == "opponent" and a["roleIndex"] == 0), None)
+
+    for idx, c_cut in enumerate(cmr_branch_cuts):
+        parts = c_cut["name"].split("_")
+        cut_num = parts[0]
+        branch_suf = parts[2] if len(parts) >= 3 else None
+
+        cam_start = int(round(c_cut["startFrame"]))
+        cam_end = int(round(c_cut["endFrame"]))
+        dur = max(1, cam_end - cam_start + 1)
+
+        actor_ranges: Dict[str, List[int]] = {}
+        for a in actors_spec:
+            slot = a["slot"]
+            ac = _find_role_cut(pcm_cuts, cut_num, (slot,), branch_suffix=branch_suf)
+            if ac is not None:
+                s_f = int(round(ac["startFrame"]))
+                e_f = int(round(ac["endFrame"]))
+                # Si es un corte dummy de 1 frame (ej. 11..12) cuando el corte de cámara dura > 4 frames,
+                # todavía exponemos el rango para mantener pose (o ocultar si el actor es secundario inactivo)
+                actor_ranges[slot] = [s_f, e_f]
+
+        # Retrocompatibilidad: actorRange / opponentRange
+        primary_range = actor_ranges.get(primary_slot) if primary_slot else None
+        if primary_range is None:
+            primary_range = [cam_start, cam_end]
+        opponent_range = actor_ranges.get(opp_slot) if opp_slot else None
+
+        b_cut = _find_role_cut(bal_cuts, cut_num, ("bl", "bl_0"), branch_suffix=branch_suf) if has_ball else None
+        eff_ranges: List[Optional[List[int]]] = []
+        for em in effects_meta:
+            ec = _find_role_cut(em["cuts"], cut_num, ("ef",), branch_suffix=branch_suf)
+            if ec is not None:
+                eff_ranges.append([int(round(ec["startFrame"])), int(round(ec["endFrame"]))])
+            else:
+                eff_ranges.append(None)
+
+        timeline.append(
+            {
+                "index": idx,
+                "cutNum": cut_num,
+                "branch": branch_suf or "main",
+                "masterStart": master_cursor,
+                "masterEnd": master_cursor + dur - 1,
+                "camRange": [cam_start, cam_end],
+                "actorRange": primary_range,
+                "opponentRange": opponent_range,
+                "actorRanges": actor_ranges,
+                "ballRange": [int(round(b_cut["startFrame"])), int(round(b_cut["endFrame"]))] if b_cut else None,
+                "effectRanges": eff_ranges,
+            }
+        )
+        master_cursor += dur
+
+    return timeline, master_cursor
+
+
+def _wrap_mode_str(rep: bool, flip: bool) -> str:
+    if not rep:
+        return "clamp"
+    return "mirrored" if flip else "repeat"
+
+
+def _side_str(cull_front: bool, cull_back: bool) -> str:
+    if not cull_front and not cull_back:
+        return "double"
+    if cull_front and not cull_back:
+        return "back"
+    if cull_back and not cull_front:
+        return "front"
+    return "double"
+
+
+def export_hissatsu_cutscene(
     cmd_entry: Dict[str, Any],
     base_nodes: List[eft.NodeRest],
     ball_model: eft.ParsedModel,
@@ -451,6 +740,7 @@ def export_solo_hissatsu(
     eff: PkbArchive,
     cmr: PkbArchive,
     bal: PkbArchive,
+    eff_entries_by_anim: Dict[int, List[int]],
 ) -> Optional[Dict[str, Any]]:
     anim_id: Optional[int] = cmd_entry.get("animBaseId")
     if not anim_id:
@@ -477,25 +767,29 @@ def export_solo_hissatsu(
     tex_dir.mkdir(parents=True, exist_ok=True)
 
     cmr_cuts_all = _parse_ctb_bytes(cmr_ctb_raw)
-    cmr_main_cuts = _pick_main_cuts(cmr_cuts_all)
+    cmr_main_cuts, cmr_fail_cuts = _split_cmr_branches(cmr_cuts_all)
     if not cmr_main_cuts:
         return None
 
-    # FPS exacto de la técnica desde stepFx32 (0.25 -> 15 fps, 0.3 -> 18 fps, 0.5 -> 30 fps)
+    # FPS exacto desde stepFx32 (0.25 -> 15 fps, 0.30 -> 18 fps, 0.50 -> 30 fps)
     step_fx = cmr_main_cuts[0].get("stepFx32", 0.25) or 0.25
     fps = round(max(10.0, min(60.0, step_fx * 60.0)), 2)
 
-    # 1. Exportar animación de personaje (solo esqueleto 22 huesos + clip BCA0)
+    # 1. Animación de personajes (esqueleto 22 huesos normalizado + BCA0 completo)
     pcm_cuts = _parse_ctb_bytes(pcm_ctb_raw)
     pcm_clip, pcm_frames, pcm_tracks = _parse_bca0_bytes(pcm_bca_raw, base_nodes)
     build_animation_only_glb(out_dir / "actor_anim.glb", base_nodes, pcm_clip, pcm_frames, pcm_tracks, fps)
 
-    # 2. Evaluar keyframes de cámara
+    actors_spec = _discover_actor_slots(pcm_cuts, h_type)
+    ally_count = sum(1 for a in actors_spec if a["side"] == "ally")
+    has_defender = any(a["side"] == "opponent" for a in actors_spec)
+
+    # 2. Keyframes de cámara
     cmr_model = _parse_bmd0_bytes(cmr_bmd_raw)
     _cmr_clip, cmr_frames, cmr_tracks = _parse_bca0_bytes(cmr_bca_raw, cmr_model.nodes)
     camera_keyframes = eft.evaluate_camera_tracks(cmr_model, cmr_tracks, cmr_frames)
 
-    # 3. Exportar balón (si bal_pac existe)
+    # 3. Balón (bal_pac.pkb)
     raw_bal = bal.read_by_id(anim_id * 100) or bal.read_by_id(anim_id * 100 + 1)
     bal_cuts: List[Dict[str, Any]] = []
     bal_frames = 0
@@ -537,20 +831,16 @@ def export_solo_hissatsu(
             eft.build_skinned_glb(out_dir / "ball.glb", ball_nodes, b_prims, bal_clip, bal_frames, bal_tracks, fps=fps)
             has_ball = True
 
-    # 4. Exportar capas/variantes de efecto (`eff.pkb`)
-    eff_eids = [e.entry_id for e in eff.entries if e.entry_id // 100 == anim_id]
-    is_variant_mode = anim_id in VARIANT_ONLY_ANIM_IDS
-    # En modo variante (Mano celestial / Mano mágica), solo exportamos las variantes principales (..01 y ..02)
-    if is_variant_mode:
-        eff_eids = [eid for eid in eff_eids if (eid % 100) in (1, 2)]
-    else:
-        # En modo capas simultáneas, evitar duplicar demasiadas capas secundarias (máx 3 capas)
-        eff_eids = eff_eids[:3]
+    # 4. TODAS las capas de efecto (`eff.pkb`) sin límite arbitrario
+    eff_eids = eff_entries_by_anim.get(anim_id, [])
+    variant_groups_spec = VARIANT_GROUP_SUFFIXES.get(anim_id)
+    is_variant_mode = variant_groups_spec is not None
 
     effects_meta: List[Dict[str, Any]] = []
     exported_textures: Dict[str, str] = {}
+    suffix_to_eff_idx: Dict[int, int] = {}
 
-    for e_idx, eid in enumerate(eff_eids):
+    for eid in eff_eids:
         raw_e = eff.read_by_id(eid)
         if not raw_e:
             continue
@@ -559,27 +849,38 @@ def export_solo_hissatsu(
         ebca = next((s for s in esubs if s[:4] == b"BCA0"), None)
         ectb = next((s for s in esubs if s[:4] == b"CTB\x00"), None)
         ebma = next((s for s in esubs if s[:4] == b"BMA0"), None)
+        ebta = next((s for s in esubs if s[:4] == b"BTA0"), None)
         ebtp = next((s for s in esubs if s[:4] == b"BTP0"), None)
         if not (ebmd and ebca):
             continue
+
+        e_idx = len(effects_meta)
+        suffix_to_eff_idx[eid % 100] = e_idx
 
         emodel = _parse_bmd0_bytes(ebmd)
         eclip, eframes, etracks = _parse_bca0_bytes(ebca, emodel.nodes)
         ectb_cuts = _parse_ctb_bytes(ectb) if ectb else []
         bma_data = _parse_bma0_bytes(ebma) if ebma else {"materials": {}}
+        bta_data = parse_bta0_bytes(ebta) if ebta else {"materials": {}}
         btp_data = _parse_btp0_bytes(ebtp) if ebtp else {"materials": {}}
 
-        for tname, tobj in emodel.textures.items():
-            png_key = f"e{e_idx}_{tname}"
-            png_name = f"{png_key}.png"
-            tobj.image.save(tex_dir / png_name, format="PNG")
-            exported_textures[png_key] = f"textures/{png_name}"
-            # También indexar por tname directo para BTP0
-            if tname not in exported_textures:
-                exported_textures[tname] = f"textures/{png_name}"
+        bta_mat_names: Set[str] = set(bta_data.get("materials", {}).keys())
+        btp_mat_names: Set[str] = set(btp_data.get("materials", {}).keys())
+
+        # Exportar texturas solo si se usan en BTP0 (flipbooks externos), ahorrando disco y tiempo
+        if btp_mat_names:
+            for tname, tobj in emodel.textures.items():
+                png_key = f"e{e_idx}_{tname}"
+                png_name = f"{png_key}.png"
+                tobj.image.save(tex_dir / png_name, format="PNG")
+                exported_textures[png_key] = f"textures/{png_name}"
+                if tname not in exported_textures:
+                    exported_textures[tname] = f"textures/{png_name}"
 
         e_prims: List[Tuple[eft.MeshPrimitive, Optional[Image.Image], str]] = []
         for pr in emodel.primitives:
+            if pr.material_name in bta_mat_names:
+                undo_static_uv_transform(pr)
             tobj = emodel.textures.get(pr.tex_name) if pr.tex_name else None
             e_prims.append((pr, tobj.image if tobj else None, pr.material_name))
 
@@ -591,18 +892,47 @@ def export_solo_hissatsu(
             eclip,
             eframes,
             etracks,
-            force_alpha_blend=True,
-            force_double_sided=True,
+            force_alpha_blend=False,
+            force_double_sided=False,
             fps=fps,
         )
 
+        # Metadatos fieles a Nitro 3D por material (sin forzar additive sobre A3I5/A5I3)
         fx_hints: Dict[str, Any] = {}
+        bma_mats = bma_data.get("materials", {})
         for m in emodel.materials:
             tobj = emodel.textures.get(m.tex_name) if m.tex_name else None
+            has_partial_alpha = False
+            has_binary_alpha = False
+            if tobj is not None:
+                alpha_ch = np.array(tobj.image.getchannel("A"))
+                if alpha_ch.min() < 255:
+                    if np.any((alpha_ch > 0) & (alpha_ch < 255)):
+                        has_partial_alpha = True
+                    else:
+                        has_binary_alpha = True
+
+            bma_entry = bma_mats.get(m.name)
+            bma_has_trans = False
+            if bma_entry and bma_entry.get("alpha"):
+                if min(bma_entry["alpha"]) < 0.99:
+                    bma_has_trans = True
+
+            if has_partial_alpha or m.alpha < 0.99 or bma_has_trans:
+                alpha_mode = "blend"
+            elif has_binary_alpha:
+                alpha_mode = "mask"
+            else:
+                alpha_mode = "opaque"
+
+            # En NDS, A3I5/A5I3 usan blending alfa normal; reservamos aditivo para sprites de fuego BTP0
+            blend_hint = "additive" if (m.name in btp_mat_names) else "normal"
             fx_hints[m.name] = {
-                "blendHint": "additive"
-                if (m.name in btp_data.get("materials", {}) or (tobj and tobj.fmt in (1, 6)))
-                else "normal"
+                "blendHint": blend_hint,
+                "alphaMode": alpha_mode,
+                "side": _side_str(m.cull_front, m.cull_back),
+                "wrapS": _wrap_mode_str(m.repeat_s, m.flip_s),
+                "wrapT": _wrap_mode_str(m.repeat_t, m.flip_t),
             }
 
         effects_meta.append(
@@ -613,52 +943,41 @@ def export_solo_hissatsu(
                 "totalFrames": eframes,
                 "cuts": ectb_cuts,
                 "bma": bma_data,
+                "bta": bta_data,
                 "btp": btp_data,
-                "billboardNodes": [n.name for n in emodel.nodes if n.is_billboard or n.is_billboard_y],
+                "billboardNodes": [n.name for n in emodel.nodes if n.is_billboard],
+                "billboardYNodes": [n.name for n in emodel.nodes if n.is_billboard_y],
                 "fxMaterialHints": fx_hints,
             }
         )
 
-    # 5. Construir línea de tiempo unificada por cortes maestros de cámara (`00_cm`, `01_cm`, ...)
-    primary_suffixes = ("df_s0", "at_s0") if h_type in ("PARADA", "BLOQUEO") else ("at_s0", "df_s0")
-    opponent_suffixes = ("at_s0",) if h_type in ("PARADA", "BLOQUEO") else ("df_s0",)
+    # Resolver índices de grupo de variantes (ej. Mano mágica: [[0, 2], [1, 3]])
+    variant_groups: Optional[List[List[int]]] = None
+    if variant_groups_spec:
+        variant_groups = []
+        for grp in variant_groups_spec:
+            idxs = [suffix_to_eff_idx[s] for s in grp if s in suffix_to_eff_idx]
+            if idxs:
+                variant_groups.append(idxs)
 
-    timeline_cuts: List[Dict[str, Any]] = []
-    master_cursor = 0
-    for idx, c_cut in enumerate(cmr_main_cuts):
-        cut_num = c_cut["name"].split("_")[0]
-        cam_start = int(round(c_cut["startFrame"]))
-        cam_end = int(round(c_cut["endFrame"]))
-        dur = max(1, cam_end - cam_start + 1)
-
-        p_cut = _find_cut_by_prefix(pcm_cuts, cut_num, primary_suffixes)
-        o_cut = _find_cut_by_prefix(pcm_cuts, cut_num, opponent_suffixes)
-        b_cut = _find_cut_by_prefix(bal_cuts, cut_num, ("bl", "bl_0")) if has_ball else None
-
-        eff_ranges: List[Optional[List[int]]] = []
-        for em in effects_meta:
-            ec = _find_cut_by_prefix(em["cuts"], cut_num, ("ef",))
-            if ec:
-                eff_ranges.append([int(round(ec["startFrame"])), int(round(ec["endFrame"]))])
-            else:
-                eff_ranges.append(None)
-
-        timeline_cuts.append(
-            {
-                "index": idx,
-                "cutNum": cut_num,
-                "masterStart": master_cursor,
-                "masterEnd": master_cursor + dur - 1,
-                "camRange": [cam_start, cam_end],
-                "actorRange": [int(round(p_cut["startFrame"])), int(round(p_cut["endFrame"]))] if p_cut else [cam_start, cam_end],
-                "opponentRange": [int(round(o_cut["startFrame"])), int(round(o_cut["endFrame"]))] if o_cut and o_cut != p_cut else None,
-                "ballRange": [int(round(b_cut["startFrame"])), int(round(b_cut["endFrame"]))] if b_cut else None,
-                "effectRanges": eff_ranges,
-            }
+    # 5. Línea de tiempo principal + rama fail de portero (si existe)
+    timeline_main, master_main = _build_timeline_for_cuts(
+        cmr_main_cuts, pcm_cuts, bal_cuts, effects_meta, actors_spec, has_ball
+    )
+    branches: Dict[str, Any] = {}
+    has_keeper_fail = False
+    if cmr_fail_cuts:
+        timeline_fail, master_fail = _build_timeline_for_cuts(
+            cmr_fail_cuts, pcm_cuts, bal_cuts, effects_meta, actors_spec, has_ball
         )
-        master_cursor += dur
+        if timeline_fail:
+            branches["fail"] = {
+                "masterFrames": master_fail,
+                "timeline": timeline_fail,
+            }
+            if h_type == "PARADA":
+                has_keeper_fail = True
 
-    # Limpiar `cuts` crudos de effects_meta para mantener tracks.json compacto
     for em in effects_meta:
         em.pop("cuts", None)
 
@@ -669,22 +988,30 @@ def export_solo_hissatsu(
             "animBaseId": anim_id,
             "type": h_type,
             "fps": fps,
-            "masterFrames": master_cursor,
+            "masterFrames": master_main,
             "actorTotalFrames": pcm_frames,
             "ballTotalFrames": bal_frames,
             "defaultFovDeg": 40,
             "isVariantMode": is_variant_mode,
+            "variantGroups": variant_groups,
+            "actorCount": ally_count,
+            "hasDefender": has_defender,
+            "hasKeeperFail": has_keeper_fail,
         },
         "assets": {
             "actorAnim": "actor_anim.glb",
             "ball": "ball.glb" if has_ball else None,
         },
-        "timeline": timeline_cuts,
+        "actors": actors_spec,
+        "timeline": timeline_main,
+        "branches": branches if branches else None,
         "camera": camera_keyframes,
         "effects": effects_meta,
-        "effectTextures": exported_textures,
+        "effectTextures": exported_textures if exported_textures else None,
     }
-    (out_dir / "tracks.json").write_text(json.dumps(tracks_json, separators=(",", ":"), ensure_ascii=False), encoding="utf-8")
+    (out_dir / "tracks.json").write_text(
+        json.dumps(tracks_json, separators=(",", ":"), ensure_ascii=False), encoding="utf-8"
+    )
 
     return {
         "animBaseId": anim_id,
@@ -692,74 +1019,170 @@ def export_solo_hissatsu(
         "name": cmd_entry["name"],
         "type": h_type,
         "fps": fps,
-        "masterFrames": master_cursor,
+        "masterFrames": master_main,
         "effectCount": len(effects_meta),
         "isVariantMode": is_variant_mode,
         "hasBall": has_ball,
-        "hasOpponentTrack": any(tc["opponentRange"] is not None for tc in timeline_cuts),
+        "actorCount": ally_count,
+        "hasDefender": has_defender,
+        "hasOpponentTrack": has_defender,
+        "hasKeeperFail": has_keeper_fail,
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Exportador 3D modular por lotes de IE2")
+    parser = argparse.ArgumentParser(description="Exportador 3D modular multi-actor de IE2")
     parser.add_argument("--rom-dir", type=Path, default=DEFAULT_ROM_DIR)
+    parser.add_argument(
+        "--only",
+        type=str,
+        default="",
+        help="Lista separada por comas de animBaseId a exportar (vacío = TODAS las de command.dat)",
+    )
+    parser.add_argument(
+        "--skip-models",
+        action="store_true",
+        help="No regenerar player_*.glb si ya existen en public/assets/ie2/models3d/",
+    )
     args = parser.parse_args()
     rom_dir: Path = args.rom_dir
 
     players_json = json.loads((DEFAULT_PUBLIC_DIR / "data/players.json").read_text(encoding="utf-8"))
     players_by_id = {p["romId"]: p for p in players_json["players"]}
     hissatsu_json = json.loads((DEFAULT_PUBLIC_DIR / "data/hissatsu.json").read_text(encoding="utf-8"))
-    hissatsu_by_id = {h["romId"]: h for h in hissatsu_json["hissatsu"]}
+    all_hissatsu: List[Dict[str, Any]] = hissatsu_json["hissatsu"]
 
-    print("[1/2] Exportando modelos 3D modulares de jugadores...")
-    exported_players, base_nodes = export_player_models(rom_dir, players_by_id, DEFAULT_3D_PLAYERS)
-    print(f"  [OK] {len(exported_players)} modelos modulares en {MODELS3D_DIR}")
+    print("[1/2] Modelos 3D modulares de jugadores...")
+    exported_players, base_nodes = export_player_models(
+        rom_dir, players_by_id, DEFAULT_3D_PLAYERS, skip_existing=args.skip_models
+    )
+    print(f"  [OK] {len(exported_players)} modelos modulares listos en {MODELS3D_DIR}")
 
-    print("[2/2] Exportando lote de cinemáticas 3D individuales...")
+    print("[2/2] Exportando cinemáticas 3D...")
     pcm = PkbArchive(rom_dir / "model/char/pcm.pkh", rom_dir / "model/char/pcm.pkb")
     eff = PkbArchive(rom_dir / "effect3d/sp/eff.pkh", rom_dir / "effect3d/sp/eff.pkb")
     cmr = PkbArchive(rom_dir / "model/pac/cmr.pkh", rom_dir / "model/pac/cmr.pkb")
     bal = PkbArchive(rom_dir / "model/pac/bal_pac.pkh", rom_dir / "model/pac/bal_pac.pkb")
     ball_model = _parse_bmd0_bytes(maybe_decompress_lz10((rom_dir / "model/obj/ball0010.nsbmd_").read_bytes()))
 
-    cutscenes_manifest: Dict[str, Any] = {}
-    failed: List[Tuple[int, str, str]] = []
-    for cid in DEFAULT_SOLO_BATCH_CMDS:
-        h = hissatsu_by_id.get(cid)
+    eff_entries_by_anim: Dict[int, List[int]] = {}
+    for e in eff.entries:
+        eff_entries_by_anim.setdefault(e.entry_id // 100, []).append(e.entry_id)
+
+    # Deduplicar por animBaseId manteniendo primera entrada de command.dat
+    unique_by_anim: Dict[int, Dict[str, Any]] = {}
+    for h in all_hissatsu:
+        aid = h.get("animBaseId")
+        if aid and aid not in unique_by_anim:
+            unique_by_anim[aid] = h
+
+    only_filter: Optional[Set[int]] = None
+    if args.only.strip():
+        only_filter = {int(x.strip()) for x in args.only.split(",") if x.strip()}
+
+    manifest_path = CUTSCENES_DIR / "manifest.json"
+    existing_manifest: Dict[str, Any] = {}
+    if only_filter and manifest_path.exists():
+        try:
+            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8")).get("cutscenes", {})
+        except Exception:
+            existing_manifest = {}
+
+    cutscenes_manifest: Dict[str, Any] = dict(existing_manifest)
+    failed: List[Tuple[int, int, str, str, str]] = []
+    suspicious: List[Tuple[int, str, str]] = []
+
+    target_aids = sorted(only_filter) if only_filter else sorted(unique_by_anim.keys())
+    exported_now = 0
+    for aid in target_aids:
+        h = unique_by_anim.get(aid)
         if not h:
             continue
+        # Saltar variantes secundarias `...9` (se mapean vía romIdOverrides al base `aid // 10 * 10`)
+        if aid % 10 == 9 and pcm.read_by_id(aid * 100) is None:
+            continue
+        # Saltar Darren 103470 / 103480 (mapeados en BASE_ROM_ID_OVERRIDES)
+        if str(h["romId"]) in BASE_ROM_ID_OVERRIDES:
+            continue
         try:
-            res = export_solo_hissatsu(rom_dir, h, base_nodes, ball_model, pcm, eff, cmr, bal)
+            res = export_hissatsu_cutscene(
+                h, base_nodes, ball_model, pcm, eff, cmr, bal, eff_entries_by_anim
+            )
             if res:
-                cutscenes_manifest[str(res["animBaseId"])] = res
+                cutscenes_manifest[str(aid)] = res
+                exported_now += 1
+                if res["effectCount"] == 0:
+                    suspicious.append((aid, h["name"], "0 capas de efecto en eff.pkb"))
+                if res["masterFrames"] < 10:
+                    suspicious.append((aid, h["name"], f"duración muy corta ({res['masterFrames']}f)"))
+                if h["type"] == "PARADA" and not res["hasKeeperFail"]:
+                    suspicious.append((aid, h["name"], "PARADA sin rama _1 de ruptura/fallo"))
             else:
-                failed.append((cid, h["name"], "missing pcm/cmr"))
+                failed.append((aid, h["romId"], h["name"], h["type"], "sin pcm/cmr en ROM"))
         except Exception as exc:
-            failed.append((cid, h["name"], str(exc)))
+            failed.append((aid, h["romId"], h["name"], h["type"], str(exc)))
+
+    # Construir romIdOverrides combinando Darren + todas las entradas `...9` cuyo base exista
+    rom_overrides: Dict[str, Dict[str, Any]] = dict(BASE_ROM_ID_OVERRIDES)
+    for h in all_hissatsu:
+        aid = h.get("animBaseId")
+        if not aid:
+            continue
+        if aid % 10 == 9:
+            base_aid = (aid // 10) * 10
+            if str(base_aid) in cutscenes_manifest:
+                rom_overrides[str(h["romId"])] = {
+                    "animBaseId": base_aid,
+                    "name": f"{h['name']} (variante cadena/bloqueo)",
+                }
+
+    # Calcular estadísticas del manifiesto
+    by_type: Dict[str, int] = {}
+    gk_fail_count = 0
+    multi_actor_count = 0
+    for entry in cutscenes_manifest.values():
+        by_type[entry["type"]] = by_type.get(entry["type"], 0) + 1
+        if entry.get("hasKeeperFail"):
+            gk_fail_count += 1
+        if entry.get("actorCount", 1) >= 2:
+            multi_actor_count += 1
 
     manifest_payload = {
         "meta": {
             "cutscenesCount": len(cutscenes_manifest),
             "models3dCount": len(exported_players),
+            "keeperFailCount": gk_fail_count,
+            "multiActorCount": multi_actor_count,
+            "byType": by_type,
             "note": "Modelos de jugador desacoplados en /assets/ie2/models3d/player_<romId>_<kit>.glb",
         },
         "cutscenes": cutscenes_manifest,
-        "romIdOverrides": ROM_ID_OVERRIDES,
+        "romIdOverrides": rom_overrides,
         "models3d": sorted(exported_players),
     }
-    manifest_path = CUTSCENES_DIR / "manifest.json"
     manifest_path.write_text(json.dumps(manifest_payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     # Limpiar temporales
-    for tmp in (SCRIPT_DIR / "dump").glob("_tmp_*.bin"):
-        tmp.unlink(missing_ok=True)
+    if _TMP_DIR.exists():
+        for tmp in _TMP_DIR.glob("*"):
+            tmp.unlink(missing_ok=True)
+        try:
+            _TMP_DIR.rmdir()
+        except OSError:
+            pass
 
-    by_type: Dict[str, int] = {}
-    for entry in cutscenes_manifest.values():
-        by_type[entry["type"]] = by_type.get(entry["type"], 0) + 1
-    print(f"  [OK] {len(cutscenes_manifest)} cinemáticas exportadas ({by_type}) -> {manifest_path}")
+    print(
+        f"  [OK] Exportadas en esta pasada: {exported_now} | Total en manifest: {len(cutscenes_manifest)} "
+        f"({by_type}) | POR con rama fail: {gk_fail_count} | Multi-actor (>=2): {multi_actor_count}"
+    )
     if failed:
-        print(f"  [WARN] Fallos ({len(failed)}): {failed[:10]}")
+        print(f"  [MISSING/FAIL] ({len(failed)}):")
+        for item in failed:
+            print(f"    - {item}")
+    if suspicious:
+        print(f"  [SUSPICIOUS] ({len(suspicious)}):")
+        for item in suspicious[:25]:
+            print(f"    - {item}")
 
 
 if __name__ == "__main__":

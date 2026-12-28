@@ -556,6 +556,11 @@ export function buildPlayerProfileFromRom(
   }
   if (options.extraCommandIds) {
     for (const cid of options.extraCommandIds) {
+      const romTech = db.hissatsuByRomId.get(cid);
+      // Regla IE2: técnicas de PARADA en huecos extra solo para porteros (POR)
+      if (romTech && romTech.type === 'PARADA' && romPlayer.role !== 'POR') {
+        continue;
+      }
       if (!commandIds.includes(cid)) {
         commandIds.push(cid);
       }

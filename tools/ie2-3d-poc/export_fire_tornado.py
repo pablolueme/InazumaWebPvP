@@ -855,9 +855,13 @@ def _sample_bca_scalar_track(
     base = clip_off + rel_off
 
     def read_elem(idx: int) -> float:
+        elem_sz = 2 if is_fx16 else 4
+        off = base + idx * elem_sz
+        if off + elem_sz > len(data):
+            off = max(base, len(data) - elem_sz)
         if is_fx16:
-            return struct.unpack_from("<h", data, base + idx * 2)[0] / 4096.0
-        return struct.unpack_from("<i", data, base + idx * 4)[0] / 4096.0
+            return struct.unpack_from("<h", data, off)[0] / 4096.0
+        return struct.unpack_from("<i", data, off)[0] / 4096.0
 
     out: List[float] = []
     for f in range(num_frames):
@@ -926,7 +930,10 @@ def _sample_bca_rot_track(
     base = clip_off + rel_off
 
     def read_rot(idx: int) -> np.ndarray:
-        w = struct.unpack_from("<H", data, base + idx * 2)[0]
+        off = base + idx * 2
+        if off + 2 > len(data):
+            off = max(base, len(data) - 2)
+        w = struct.unpack_from("<H", data, off)[0]
         return _decode_bca_rot_index(data, clip_off, ofs_rot3, ofs_rot5, w)
 
     out: List[np.ndarray] = []
@@ -1060,9 +1067,13 @@ def parse_bca0(
                     elem_stride = 4 if is_fx16 else 8
 
                     def read_sc(idx: int) -> float:
+                        elem_sz = 2 if is_fx16 else 4
+                        off = base + idx * elem_stride
+                        if off + elem_sz > len(data):
+                            off = max(base, len(data) - elem_stride)
                         if is_fx16:
-                            return struct.unpack_from("<h", data, base + idx * elem_stride)[0] / 4096.0
-                        return struct.unpack_from("<i", data, base + idx * elem_stride)[0] / 4096.0
+                            return struct.unpack_from("<h", data, off)[0] / 4096.0
+                        return struct.unpack_from("<i", data, off)[0] / 4096.0
 
                     sc_vals: List[float] = []
                     for f in range(num_frames):
