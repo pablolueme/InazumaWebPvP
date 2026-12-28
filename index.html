@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Fútbol 2D — Estilo DS</title>
+  </head>
+  <body>
+    <div id="app">
+      <div class="game-shell">
+        <header id="ds-top-screen" class="ds-top-screen" aria-label="Panel superior de marcador y duelos"></header>
+        <div class="ds-field-frame">
+          <main id="ds-bottom-screen" class="ds-bottom-screen" aria-label="Campo de juego táctil"></main>
+          <div id="ds-duel-overlay" class="ds-duel-overlay" aria-live="polite"></div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

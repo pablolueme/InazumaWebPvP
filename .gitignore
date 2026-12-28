@@ -1,0 +1,39 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Datos y assets extraídos de la ROM (regenerables con npm run extract:rom)
+public/assets/ie2/
+public/data/
+*.nds
+*.pkb
+*.pkh
+*.dat
+*.STR
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
