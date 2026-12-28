@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { audioManager } from '../core/audioManager';
 import {
   applyDuelResourceCosts,
   applyShotBlockResourceCosts,
@@ -714,6 +715,7 @@ export class MatchScene extends Phaser.Scene {
     this.isFreeCameraActive = false;
     this.isFreeCameraDragging = false;
     this.isMatchReady = true;
+    audioManager.playSfx('whistle_start');
   }
 
   private pickDefaultSelectedPlayer(): PlayerEntity {
@@ -1436,6 +1438,11 @@ export class MatchScene extends Phaser.Scene {
    */
   private triggerPitchFeedback(kind: 'duel' | 'block' | 'goal'): void {
     const cam = this.cameras?.main;
+    if (kind === 'goal') {
+      audioManager.playSfx('goal_cheer');
+    } else if (kind === 'block') {
+      audioManager.playSfx('block_impact');
+    }
     if (!cam) return;
     if (kind === 'goal') {
       cam.shake(260, 0.01);
@@ -1587,6 +1594,7 @@ export class MatchScene extends Phaser.Scene {
   ): void {
     const hitstopMs = 75;
     this.hitstopUntil = this.time.now + hitstopMs;
+    audioManager.playSfx('duel_alert');
     this.spawnDustBurst(attacker.x, attacker.y, 4);
     this.cameras.main.shake(90, 0.003);
     this.pauseForDuel();
@@ -1829,6 +1837,7 @@ export class MatchScene extends Phaser.Scene {
         .setScale(0.65);
 
       this.spawnDustBurst(midX, midY, isDribble ? 4 : 6);
+      audioManager.playSfx(isDribble ? 'dribble_win' : 'steal_tackle');
       if (!isDribble) {
         this.cameras.main.shake(130, 0.0045);
       }
@@ -2240,6 +2249,7 @@ export class MatchScene extends Phaser.Scene {
     this.ball.setPosition(fromPos.x, fromPos.y);
     this.setBallHeight(0);
     this.shotTrailGraphics.clear();
+    audioManager.playSfx('shot_kick');
     const state = { t: 0 };
 
     const cam = this.cameras.main;
@@ -2302,6 +2312,7 @@ export class MatchScene extends Phaser.Scene {
     longShotOnly = false,
   ): void {
     this.hitstopUntil = this.time.now + 70;
+    audioManager.playSfx('duel_alert');
     this.spawnDustBurst(shooter.x, shooter.y, 4);
     this.cameras.main.shake(90, 0.003);
     this.pauseForDuel();
@@ -2464,6 +2475,7 @@ export class MatchScene extends Phaser.Scene {
     forcedHissatsu?: ShotChoice['hissatsu'],
   ): void {
     this.hitstopUntil = this.time.now + 70;
+    audioManager.playSfx('duel_alert');
     this.spawnDustBurst(shooter.x, shooter.y, 4);
     this.cameras.main.shake(90, 0.003);
     this.pauseForDuel();
@@ -3008,6 +3020,7 @@ export class MatchScene extends Phaser.Scene {
     this.isDuelActive = false;
     this.resetForKickoff(this.time.now, 'rival');
     this.centerCameraOnBall();
+    audioManager.playSfx('whistle_start');
   }
 
   private performAiHalftimeSubs(): void {
@@ -3555,6 +3568,7 @@ export class MatchScene extends Phaser.Scene {
       p.setBallCarrierState(false);
     }
     this.spawnDustBurst(passer.x, passer.y, 3);
+    audioManager.playSfx('pass_kick');
     this.lastPasser = passer;
     this.intendedPassReceiver = receiver;
     this.passIgnoreUntil = now + 220;
@@ -4219,6 +4233,7 @@ export class MatchScene extends Phaser.Scene {
 
   private handleEndOfHalf(): void {
     this.pauseForDuel();
+    audioManager.playSfx('whistle_end');
     const homeName = this.activeMatchSetup?.homeTeamName ?? 'RAIMON';
     const awayName = this.activeMatchSetup?.awayTeamName ?? 'SELECCIÓN';
 

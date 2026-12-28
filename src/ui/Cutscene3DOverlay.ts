@@ -1,4 +1,5 @@
 import type * as ThreeNamespace from 'three';
+import { audioManager } from '../core/audioManager';
 import { loadCutsceneBackgroundMode, loadCutsceneSpeedMode } from './TopScreenHud';
 import type { CutsceneBackgroundMode, CutsceneSpeedMode } from './TopScreenHud';
 
@@ -837,6 +838,7 @@ export class Cutscene3DOverlay {
         }
         finished = true;
         this.activeStopper = null;
+        audioManager.stopCutsceneSfx();
         if (rafId !== null) {
           window.cancelAnimationFrame(rafId);
           rafId = null;
@@ -1390,6 +1392,7 @@ export class Cutscene3DOverlay {
         let exitTriggered = false;
         let masterAccum = 0;
         let lastTickTs = startTs;
+        audioManager.playCutsceneSfx(targetAnimId);
 
         const tick = (now: number): void => {
           if (finished || !renderer || !scene) {

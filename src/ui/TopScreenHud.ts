@@ -1,3 +1,4 @@
+import { audioManager } from '../core/audioManager';
 import type { Element, PlayerProfile } from '../core/duelEngine';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import { formatMatchClock } from '../core/matchTypes';
@@ -297,6 +298,27 @@ export class TopScreenHud {
             ${this.cutsceneBgMode === 'stadium' ? '🏟️ Campo' : '⬛ Negro'}
           </button>
 
+          <div class="audio-ctrl-group audio-ctrl-group--hud" data-role="hud-audio-ctrl">
+            <button
+              type="button"
+              class="audio-mute-btn"
+              data-role="hud-audio-mute"
+              title="Silenciar / activar efectos SFX"
+            >
+              ${audioManager.isMuted() ? '🔇' : '🔊'}
+            </button>
+            <input
+              type="range"
+              class="audio-vol-slider"
+              data-role="hud-audio-vol"
+              min="0"
+              max="100"
+              value="${Math.round(audioManager.getVolume() * 100)}"
+              aria-label="Volumen de efectos SFX"
+              title="Volumen SFX"
+            />
+          </div>
+
           <div class="hud-preset-controls">
             <div class="hud-preset-meta">
               <span class="hud-rom-badge" data-role="rom-badge">CARGANDO</span>
@@ -517,6 +539,28 @@ export class TopScreenHud {
     this.tacticalSlowBtn?.addEventListener('click', () => {
       this.tacticalSlowHandler?.();
     });
+
+    const hudMuteBtn = container.querySelector<HTMLButtonElement>('[data-role="hud-audio-mute"]');
+    const hudVolSlider = container.querySelector<HTMLInputElement>('[data-role="hud-audio-vol"]');
+    if (hudMuteBtn || hudVolSlider) {
+      hudMuteBtn?.addEventListener('click', () => {
+        audioManager.toggleMute();
+        if (!audioManager.isMuted()) {
+          audioManager.playSfx('ui_nav', 0.8);
+        }
+      });
+      hudVolSlider?.addEventListener('input', () => {
+        audioManager.setVolume(Number(hudVolSlider.value) / 100);
+      });
+      audioManager.subscribe((prefs) => {
+        if (hudMuteBtn) {
+          hudMuteBtn.textContent = prefs.muted || prefs.volume <= 0.001 ? '🔇' : '🔊';
+        }
+        if (hudVolSlider) {
+          hudVolSlider.value = String(Math.round(prefs.volume * 100));
+        }
+      });
+    }
   }
 
   public onCutsceneModeChange(handler: (mode: CutsceneFrequencyMode) => void): void {

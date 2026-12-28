@@ -1,3 +1,4 @@
+import { audioManager } from '../core/audioManager';
 import {
   getAffordableHissatsu,
   getAffordableLongShots,
@@ -304,13 +305,20 @@ export class DuelOverlay {
     );
     const techDrawer = this.container.querySelector<HTMLElement>('[data-role="tech-drawer"]');
 
-    leftBtn?.addEventListener('click', () => onChoose({ action: 'IZQUIERDA' }));
-    rightBtn?.addEventListener('click', () => onChoose({ action: 'DERECHA' }));
+    leftBtn?.addEventListener('click', () => {
+      audioManager.playSfx('ui_confirm');
+      onChoose({ action: 'IZQUIERDA' });
+    });
+    rightBtn?.addEventListener('click', () => {
+      audioManager.playSfx('ui_confirm');
+      onChoose({ action: 'DERECHA' });
+    });
 
     techToggleBtn?.addEventListener('click', () => {
       if (!techDrawer) {
         return;
       }
+      audioManager.playSfx('ui_nav');
       hissatsuMenuOpen = !hissatsuMenuOpen;
       techDrawer.hidden = !hissatsuMenuOpen;
       techToggleBtn.classList.toggle('is-active', hissatsuMenuOpen);
@@ -322,6 +330,7 @@ export class DuelOverlay {
         const techId = btn.dataset.techId;
         const selected = matchingTechs.find((t) => t.id === techId);
         if (selected && userProfile.stats.pt >= selected.ptCost) {
+          audioManager.playSfx('ui_confirm');
           onChoose({ action: 'SUPERTECNICA', hissatsu: selected });
         }
       });
@@ -748,12 +757,16 @@ export class DuelOverlay {
     );
     const keeperDrawer = this.container.querySelector<HTMLElement>('[data-role="keeper-drawer"]');
 
-    normalBtn?.addEventListener('click', () => onChoose({ isHissatsu: false }));
+    normalBtn?.addEventListener('click', () => {
+      audioManager.playSfx('ui_confirm');
+      onChoose({ isHissatsu: false });
+    });
 
     techToggleBtn?.addEventListener('click', () => {
       if (!keeperDrawer) {
         return;
       }
+      audioManager.playSfx('ui_nav');
       drawerOpen = !drawerOpen;
       keeperDrawer.hidden = !drawerOpen;
       techToggleBtn.classList.toggle('is-active', drawerOpen);
@@ -765,6 +778,7 @@ export class DuelOverlay {
         const techId = btn.dataset.keeperTechId;
         const selected = catchTechs.find((t) => t.id === techId);
         if (selected && keeper.stats.pt >= selected.ptCost) {
+          audioManager.playSfx('ui_confirm');
           onChoose({ isHissatsu: true, hissatsu: selected });
         }
       });
@@ -854,6 +868,7 @@ export class DuelOverlay {
     this.container
       .querySelector<HTMLButtonElement>('[data-action="KICKOFF_PLAY"]')
       ?.addEventListener('click', () => {
+        audioManager.playSfx('whistle_start');
         this.close();
         onPlay();
       });
@@ -1250,10 +1265,14 @@ export class DuelOverlay {
 
     useBtn?.addEventListener('click', () => {
       if (primaryCounter) {
+        audioManager.playSfx('ui_confirm');
         finish(primaryCounter);
       }
     });
-    passBtn?.addEventListener('click', () => finish(null));
+    passBtn?.addEventListener('click', () => {
+      audioManager.playSfx('ui_cancel', 0.7);
+      finish(null);
+    });
 
     const startTime = performance.now();
     const tick = (now: number): void => {

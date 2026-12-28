@@ -12,6 +12,7 @@ import {
   sumTrainingAlloc,
 } from '../core/accountStore';
 import type { AccountStore, TrainableStatKey, UserAccountProfile } from '../core/accountStore';
+import { audioManager } from '../core/audioManager';
 import {
   loadMatchDurationMode,
   saveMatchDurationMode,
@@ -306,6 +307,26 @@ export class AppShell {
           </nav>
 
           <div class="menu-user-actions">
+            <div class="audio-ctrl-group" data-role="menu-audio-ctrl">
+              <button
+                type="button"
+                class="audio-mute-btn"
+                data-action="AUDIO_TOGGLE_MUTE"
+                title="Silenciar / activar efectos SFX"
+              >
+                ${audioManager.isMuted() ? '🔇' : '🔊'}
+              </button>
+              <input
+                type="range"
+                class="audio-vol-slider"
+                data-role="audio-vol-slider"
+                min="0"
+                max="100"
+                value="${Math.round(audioManager.getVolume() * 100)}"
+                aria-label="Volumen de efectos SFX"
+                title="Volumen SFX"
+              />
+            </div>
             <span class="menu-points-pill" data-role="menu-training-pts">🏋️ ${account.trainingPoints} pts</span>
             <button type="button" class="menu-btn menu-btn--small" data-action="LOGOUT">Salir</button>
           </div>
@@ -1096,10 +1117,29 @@ export class AppShell {
   }
 
   private bindMainMenuEvents(account: UserAccountProfile): void {
+    const muteBtn = this.root.querySelector<HTMLButtonElement>('[data-action="AUDIO_TOGGLE_MUTE"]');
+    const volSlider = this.root.querySelector<HTMLInputElement>('[data-role="audio-vol-slider"]');
+    muteBtn?.addEventListener('click', () => {
+      audioManager.toggleMute();
+      const muted = audioManager.isMuted();
+      muteBtn.textContent = muted ? '🔇' : '🔊';
+      if (!muted) {
+        audioManager.playSfx('ui_nav', 0.8);
+      }
+    });
+    volSlider?.addEventListener('input', () => {
+      const v = Number(volSlider.value) / 100;
+      audioManager.setVolume(v);
+      if (muteBtn) {
+        muteBtn.textContent = audioManager.isMuted() ? '🔇' : '🔊';
+      }
+    });
+
     this.root.querySelectorAll<HTMLButtonElement>('[data-menu-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const next = btn.dataset.menuTab as MenuTab | undefined;
         if (next) {
+          audioManager.playSfx('ui_nav');
           this.activeTab = next;
           this.squadFeedback = '';
           this.trainingFeedback = '';
@@ -1109,6 +1149,7 @@ export class AppShell {
     });
 
     this.root.querySelector<HTMLButtonElement>('[data-action="LOGOUT"]')?.addEventListener('click', () => {
+      audioManager.playSfx('ui_cancel');
       this.store.logout();
       this.render();
     });
@@ -1118,6 +1159,7 @@ export class AppShell {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.playSquad);
         if (Number.isInteger(idx)) {
+          audioManager.playSfx('ui_nav');
           this.store.setSelectedSquadIndex(idx);
           this.render();
         }
@@ -1128,6 +1170,7 @@ export class AppShell {
       btn.addEventListener('click', () => {
         const preset = btn.dataset.rivalPreset as PvpPresetId | undefined;
         if (preset) {
+          audioManager.playSfx('ui_nav');
           this.rivalPresetId = preset;
           this.render();
         }
@@ -1138,6 +1181,7 @@ export class AppShell {
       btn.addEventListener('click', () => {
         const mode = btn.dataset.matchDuration as MatchDurationMode | undefined;
         if (mode === 'short' || mode === 'normal') {
+          audioManager.playSfx('ui_nav');
           this.matchDurationMode = mode;
           saveMatchDurationMode(mode);
           this.render();
@@ -1148,6 +1192,7 @@ export class AppShell {
     this.root
       .querySelector<HTMLButtonElement>('[data-action="LAUNCH_MATCH"]')
       ?.addEventListener('click', () => {
+        audioManager.playSfx('ui_confirm');
         this.onLaunchMatch({
           squadIndex: account.selectedSquadIndex,
           rivalPresetId: this.rivalPresetId,
