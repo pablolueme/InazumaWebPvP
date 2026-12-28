@@ -125,9 +125,16 @@ def main() -> None:
 
             prims = []
             for pr in head_model.primitives:
+                # Garantizar doubleSided y sin alfa BLEND en cabezas/caras para evitar culling o transparencia errónea
+                pr.material.cull_front = False
+                pr.material.cull_back = False
+                pr.material.alpha = 1.0
                 tobj = head_model.textures.get(pr.tex_name) if pr.tex_name else None
                 prims.append((pr, tobj.image if tobj else None, f"head_{pr.material_name}"))
             for pr in attached_face:
+                pr.material.cull_front = False
+                pr.material.cull_back = False
+                pr.material.alpha = 1.0
                 tobj = face_model.textures.get(pr.tex_name) if pr.tex_name else None
                 prims.append((pr, tobj.image if tobj else None, f"face_{pr.material_name}"))
 

@@ -397,7 +397,13 @@
       renderTechList();
       renderPlayerList();
       // Exponer en window para pruebas automatizadas
-      window.__gallery = { overlay, playSelected, playersById, manifest };
+      window.__gallery = {
+        overlay,
+        playSelected,
+        playersById,
+        manifest,
+        loadThree: () => Promise.all([import('three'), import('three/examples/jsm/loaders/GLTFLoader.js')]),
+      };
     </script>
   </body>
 </html>

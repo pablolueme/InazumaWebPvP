@@ -22,6 +22,7 @@ export interface CutscenePlayRequest {
   readonly effectVariant?: number;
   readonly branch?: CutsceneBranch;
   readonly backgroundMode?: CutsceneBackgroundMode;
+  readonly enableJuice?: boolean;
 }
 
 export interface CutsceneManifestEntry {
@@ -126,6 +127,7 @@ interface EffectLayerMeta {
 
 interface CutsceneTracksJson {
   readonly meta: {
+    readonly type?: string;
     readonly fps: number;
     readonly masterFrames: number;
     readonly defaultFovDeg?: number;
@@ -175,11 +177,46 @@ function mapCutRange(range: readonly [number, number], offset: number): number {
   return Math.min(end, start + Math.max(0, offset));
 }
 
-function sampleTrackNum(val: number | readonly number[] | undefined, frameInt: number, fallback: number): number {
+function lerpNum(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
+
+function lerpAngle(a: number, b: number, t: number): number {
+  const diff = ((b - a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+  return a + diff * t;
+}
+
+/**
+ * Interpola linealmente una pista escalar dentro de los límites estrictos del corte `[0..maxIdx]`.
+ */
+function sampleTrackInterp(
+  val: number | readonly number[] | undefined,
+  f0: number,
+  f1: number,
+  frac: number,
+  fallback: number,
+): number {
   if (val === undefined) return fallback;
   if (typeof val === 'number') return val;
   if (val.length === 0) return fallback;
-  return val[Math.min(val.length - 1, Math.max(0, frameInt))];
+  const i0 = Math.min(val.length - 1, Math.max(0, f0));
+  const i1 = Math.min(val.length - 1, Math.max(0, f1));
+  return lerpNum(val[i0], val[i1], frac);
+}
+
+function sampleAngleInterp(
+  val: number | readonly number[] | undefined,
+  f0: number,
+  f1: number,
+  frac: number,
+  fallback: number,
+): number {
+  if (val === undefined) return fallback;
+  if (typeof val === 'number') return val;
+  if (val.length === 0) return fallback;
+  const i0 = Math.min(val.length - 1, Math.max(0, f0));
+  const i1 = Math.min(val.length - 1, Math.max(0, f1));
+  return lerpAngle(val[i0], val[i1], frac);
 }
 
 function mapWrapMode(
@@ -200,6 +237,20 @@ function mapSideMode(
   return THREE.DoubleSide;
 }
 
+function collectMaterialTextures(
+  mat: ThreeNamespace.Material | null | undefined,
+  out: Set<ThreeNamespace.Texture>,
+): void {
+  if (!mat) return;
+  const m = mat as unknown as Record<string, unknown>;
+  for (const key of ['map', 'alphaMap', 'emissiveMap', 'roughnessMap', 'metalnessMap', 'normalMap']) {
+    const t = m[key] as ThreeNamespace.Texture | undefined;
+    if (t && typeof t.dispose === 'function') {
+      out.add(t);
+    }
+  }
+}
+
 interface StadiumEnvironmentHandle {
   readonly group: ThreeNamespace.Group;
   readonly groundMesh: ThreeNamespace.Mesh;
@@ -207,9 +258,10 @@ interface StadiumEnvironmentHandle {
 }
 
 /**
- * Construye un entorno de estadio/campo ligero y con estética pixel-art DS para las cinemáticas 3D:
- *  - Césped con franjas verdes y líneas blancas en `y = -0.15` con `FrontSide` (nunca tapa cámaras bajo el suelo).
- *  - Portería sutil al fondo, vallas perimetrales neutras y cielo nocturno/atardecer degradado con niebla suave.
+ * Entorno de estadio/campo pixel-art ligero optimizado para contraste con personajes y efectos:
+ *  - Césped con franjas alternas, halo suave de focos de estadio y líneas blancas limpias.
+ *  - `FrontSide` en el suelo + auto-ocultado cuando la cámara baja de `y = 1.2` o el efecto tiene túnel espacial.
+ *  - Porterías con red reticulada sutil y cielo nocturno degradado de alto contraste.
  */
 function buildStadiumEnvironment(
   THREE: typeof ThreeNamespace,
@@ -218,19 +270,19 @@ function buildStadiumEnvironment(
   const group = new THREE.Group();
   const textures: ThreeNamespace.Texture[] = [];
 
-  // 1. Cielo degradado nocturno/estadio en esfera BackSide
+  // 1. Cielo nocturno/atardecer de estadio en esfera BackSide
   const skyCanvas = document.createElement('canvas');
   skyCanvas.width = 4;
   skyCanvas.height = 128;
   const skyCtx = skyCanvas.getContext('2d');
   if (skyCtx) {
     const grad = skyCtx.createLinearGradient(0, 0, 0, 128);
-    grad.addColorStop(0.0, '#040814');
-    grad.addColorStop(0.38, '#0b1836');
-    grad.addColorStop(0.56, '#173059');
-    grad.addColorStop(0.64, '#1e3a5f');
-    grad.addColorStop(0.74, '#0c1d22');
-    grad.addColorStop(1.0, '#050c12');
+    grad.addColorStop(0.0, '#030712');
+    grad.addColorStop(0.32, '#0a1630');
+    grad.addColorStop(0.52, '#132a4f');
+    grad.addColorStop(0.62, '#1c3e66');
+    grad.addColorStop(0.70, '#0d2229');
+    grad.addColorStop(1.0, '#040a10');
     skyCtx.fillStyle = grad;
     skyCtx.fillRect(0, 0, 4, 128);
   }
@@ -239,7 +291,7 @@ function buildStadiumEnvironment(
   skyTex.needsUpdate = true;
   textures.push(skyTex);
 
-  const skyGeo = new THREE.SphereGeometry(860, 20, 14);
+  const skyGeo = new THREE.SphereGeometry(880, 20, 14);
   const skyMat = new THREE.MeshBasicMaterial({
     map: skyTex,
     side: THREE.BackSide,
@@ -250,7 +302,7 @@ function buildStadiumEnvironment(
   skyMesh.renderOrder = -20;
   group.add(skyMesh);
 
-  // 2. Textura pixel-art del césped con franjas alternas y líneas blancas
+  // 2. Césped pixel-art con franjas, luz de focos sutil y líneas blancas nítidas
   const turfCanvas = document.createElement('canvas');
   turfCanvas.width = 256;
   turfCanvas.height = 256;
@@ -259,21 +311,28 @@ function buildStadiumEnvironment(
     const stripes = 16;
     const stripeH = turfCanvas.height / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? '#1d5e29' : '#246f31';
+      ctx.fillStyle = i % 2 === 0 ? '#1b5a27' : '#236d30';
       ctx.fillRect(0, i * stripeH, turfCanvas.width, stripeH);
     }
-    // Textura sutil de briznas estilo DS
-    ctx.fillStyle = 'rgba(255,255,255,0.03)';
+    // Textura fina pixel-art de césped
+    ctx.fillStyle = 'rgba(255,255,255,0.035)';
     for (let y = 0; y < 256; y += 8) {
       for (let x = (y % 16) / 2; x < 256; x += 16) {
         ctx.fillRect(x, y, 4, 2);
       }
     }
-    // Líneas blancas del campo
-    ctx.strokeStyle = 'rgba(241,245,249,0.78)';
+    // Halo radial sutil de iluminación de estadio en el centro
+    const spot = ctx.createRadialGradient(128, 128, 12, 128, 128, 138);
+    spot.addColorStop(0, 'rgba(255, 255, 220, 0.12)');
+    spot.addColorStop(0.65, 'rgba(0, 0, 0, 0)');
+    spot.addColorStop(1, 'rgba(2, 10, 22, 0.34)');
+    ctx.fillStyle = spot;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Líneas blancas del terreno
+    ctx.strokeStyle = 'rgba(248,250,252,0.82)';
     ctx.lineWidth = 3;
     ctx.strokeRect(16, 16, 224, 224);
-    // Línea de mediocampo y círculo central
     ctx.beginPath();
     ctx.moveTo(16, 128);
     ctx.lineTo(240, 128);
@@ -281,7 +340,6 @@ function buildStadiumEnvironment(
     ctx.beginPath();
     ctx.arc(128, 128, 28, 0, Math.PI * 2);
     ctx.stroke();
-    // Áreas superior e inferior
     ctx.strokeRect(72, 16, 112, 36);
     ctx.strokeRect(72, 204, 112, 36);
   }
@@ -296,7 +354,7 @@ function buildStadiumEnvironment(
   const groundGeo = new THREE.PlaneGeometry(520, 740);
   const groundMat = new THREE.MeshBasicMaterial({
     map: turfTex,
-    side: THREE.FrontSide, // Nunca bloquea cámaras que bajen de y = 0
+    side: THREE.FrontSide,
   });
   const groundMesh = new THREE.Mesh(groundGeo, groundMat);
   groundMesh.rotation.x = -Math.PI / 2;
@@ -305,13 +363,40 @@ function buildStadiumEnvironment(
   groundMesh.visible = !hasFullSpaceBackdrop;
   group.add(groundMesh);
 
-  // 3. Porterías sutiles al fondo (z = ±320) y vallas de estadio neutras
+  // 3. Porterías con red reticulada pixel-art + vallas de estadio + focos
   if (!hasFullSpaceBackdrop) {
-    const postMat = new THREE.MeshBasicMaterial({ color: 0xe2e8f0 });
+    const netCanvas = document.createElement('canvas');
+    netCanvas.width = 64;
+    netCanvas.height = 32;
+    const nctx = netCanvas.getContext('2d');
+    if (nctx) {
+      nctx.clearRect(0, 0, 64, 32);
+      nctx.strokeStyle = 'rgba(226,232,240,0.42)';
+      nctx.lineWidth = 1;
+      for (let x = 0; x <= 64; x += 6) {
+        nctx.beginPath();
+        nctx.moveTo(x, 0);
+        nctx.lineTo(x, 32);
+        nctx.stroke();
+      }
+      for (let y = 0; y <= 32; y += 6) {
+        nctx.beginPath();
+        nctx.moveTo(0, y);
+        nctx.lineTo(64, y);
+        nctx.stroke();
+      }
+    }
+    const netTex = new THREE.CanvasTexture(netCanvas);
+    netTex.magFilter = THREE.NearestFilter;
+    netTex.minFilter = THREE.NearestFilter;
+    netTex.generateMipmaps = false;
+    netTex.colorSpace = THREE.SRGBColorSpace;
+    textures.push(netTex);
+
+    const postMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
     const netMat = new THREE.MeshBasicMaterial({
-      color: 0xcbd5e1,
+      map: netTex,
       transparent: true,
-      opacity: 0.24,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -334,8 +419,7 @@ function buildStadiumEnvironment(
     buildGoal(-325, -1);
     buildGoal(325, 1);
 
-    // Gradas / vallas perimetrales oscuras para dar profundidad de estadio sin distraer
-    const boardMat = new THREE.MeshBasicMaterial({ color: 0x0f1f36, side: THREE.FrontSide });
+    const boardMat = new THREE.MeshBasicMaterial({ color: 0x0d1b30, side: THREE.FrontSide });
     const standsBack = new THREE.Mesh(new THREE.BoxGeometry(620, 48, 12), boardMat);
     standsBack.position.set(0, 22, -410);
     const standsFront = new THREE.Mesh(new THREE.BoxGeometry(620, 48, 12), boardMat);
@@ -346,7 +430,6 @@ function buildStadiumEnvironment(
     standsRight.position.set(310, 22, 0);
     group.add(standsBack, standsFront, standsLeft, standsRight);
 
-    // 4 focos de estadio altos (brillo discreto en el horizonte nocturno)
     const lampMat = new THREE.MeshBasicMaterial({
       color: 0xe0f2fe,
       transparent: true,
@@ -506,8 +589,11 @@ export class Cutscene3DOverlay {
   }
 
   /**
-   * Reproduce una cinemática 3D real con ensamblaje modular en runtime para los 1 739 jugadores,
-   * soporte multi-actor (dobles/triples), ramas `main`/`fail` de portero y fondo de estadio/negro.
+   * Reproduce una cinemática 3D real con:
+   *  - Ensamblaje modular en runtime para los 1 739 jugadores (0 fallback a Axel).
+   *  - Interpolación fluida sub-frame en cámara, BMA0 y BTA0 respetando cortes duros de `CTB\0`.
+   *  - Micro-sacudida y flash sutil en impactos y rupturas de portero.
+   *  - Liberación completa de geometrías, materiales y texturas WebGL (0 fugas de memoria).
    */
   public async play(request: CutscenePlayRequest): Promise<boolean> {
     const [manifest] = await Promise.all([this.loadManifest(), this.loadPlayers3DIndex()]);
@@ -534,6 +620,7 @@ export class Cutscene3DOverlay {
     const masterTotal = Math.max(1, failBranch?.masterFrames ?? tracks.meta.masterFrames);
     const effectiveBranch: CutsceneBranch = failBranch ? 'fail' : 'main';
     const bgMode: CutsceneBackgroundMode = request.backgroundMode ?? loadCutsceneBackgroundMode();
+    const enableJuice = request.enableJuice ?? true;
 
     if (this.isPlaying) {
       this.skipCurrent();
@@ -563,6 +650,7 @@ export class Cutscene3DOverlay {
         data-actor-count="${tracks.meta.actorCount ?? 1}"
       >
         <div class="cutscene3d-canvas-wrap" data-role="cutscene-canvas-wrap"></div>
+        <div class="cutscene3d-flash" data-role="cutscene-flash"></div>
         <div class="cutscene3d-banner">
           <div class="cutscene3d-banner-kicker">${escapeHtml(request.actorName ?? 'SUPERTÉCNICA')}${request.elementLabel ? ` · ${escapeHtml(request.elementLabel)}` : ''}${escapeHtml(kickerSub)}</div>
           <div class="cutscene3d-banner-title">⚡ ${escapeHtml(request.title)}</div>
@@ -574,6 +662,7 @@ export class Cutscene3DOverlay {
     `;
 
     const canvasWrap = this.container.querySelector<HTMLElement>('[data-role="cutscene-canvas-wrap"]');
+    const flashEl = this.container.querySelector<HTMLElement>('[data-role="cutscene-flash"]');
     const skipBtn = this.container.querySelector<HTMLButtonElement>('[data-action="CUTSCENE_SKIP"]');
     const stageEl = this.container.querySelector<HTMLElement>('[data-role="cutscene-3d"]');
 
@@ -607,7 +696,9 @@ export class Cutscene3DOverlay {
       let rafId: number | null = null;
       let renderer: ThreeNamespace.WebGLRenderer | null = null;
       let scene: ThreeNamespace.Scene | null = null;
-      const loadedTextures: ThreeNamespace.Texture[] = [];
+      const allTexturesToDispose = new Set<ThreeNamespace.Texture>();
+      const allGeometriesToDispose = new Set<ThreeNamespace.BufferGeometry>();
+      const allMaterialsToDispose = new Set<ThreeNamespace.Material>();
       let resizeObserver: ResizeObserver | null = null;
 
       const finish = (): void => {
@@ -623,24 +714,40 @@ export class Cutscene3DOverlay {
         window.removeEventListener('keydown', onKeyDown, true);
         resizeObserver?.disconnect();
 
-        for (const tex of loadedTextures) {
-          tex.dispose();
-        }
         if (scene) {
+          const disposedSkeletons = new Set<ThreeNamespace.Skeleton>();
           scene.traverse((obj) => {
+            const sm = obj as ThreeNamespace.SkinnedMesh;
+            if (sm.isSkinnedMesh && sm.skeleton && !disposedSkeletons.has(sm.skeleton)) {
+              disposedSkeletons.add(sm.skeleton);
+              sm.skeleton.dispose();
+            }
             const mesh = obj as ThreeNamespace.Mesh;
             if (!mesh.isMesh) return;
-            mesh.geometry?.dispose();
+            if (mesh.geometry) allGeometriesToDispose.add(mesh.geometry);
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const mat of mats) {
               if (!mat) continue;
-              const std = mat as ThreeNamespace.MeshBasicMaterial;
-              std.map?.dispose();
-              mat.dispose();
+              collectMaterialTextures(mat, allTexturesToDispose);
+              allMaterialsToDispose.add(mat);
             }
           });
         }
+        for (const tex of allTexturesToDispose) {
+          tex.dispose();
+        }
+        allTexturesToDispose.clear();
+        for (const mat of allMaterialsToDispose) {
+          mat.dispose();
+        }
+        allMaterialsToDispose.clear();
+        for (const geo of allGeometriesToDispose) {
+          geo.dispose();
+        }
+        allGeometriesToDispose.clear();
+
         if (renderer) {
+          renderer.renderLists.dispose();
           renderer.dispose();
           renderer.domElement.remove();
           renderer = null;
@@ -700,12 +807,14 @@ export class Cutscene3DOverlay {
           resizeObserver.observe(canvasWrap);
         }
 
-        scene.add(new THREE.AmbientLight(0xffffff, 2.25));
-        const keyLight = new THREE.DirectionalLight(0xfff4e0, 1.35);
-        keyLight.position.set(40, 90, 60);
+        // Iluminación equilibrada de estadio para contrastar piel/equipación sin quemar efectos
+        scene.add(new THREE.HemisphereLight(0xdbeafe, 0x164e2c, 1.55));
+        scene.add(new THREE.AmbientLight(0xffffff, 1.05));
+        const keyLight = new THREE.DirectionalLight(0xfff7e6, 1.25);
+        keyLight.position.set(42, 95, 65);
         scene.add(keyLight);
-        const rimLight = new THREE.DirectionalLight(0x60a5fa, 0.7);
-        rimLight.position.set(-40, 30, -50);
+        const rimLight = new THREE.DirectionalLight(0x7dd3fc, 0.72);
+        rimLight.position.set(-45, 36, -55);
         scene.add(rimLight);
 
         const gltfLoader = new GLTFLoaderCtor();
@@ -727,9 +836,9 @@ export class Cutscene3DOverlay {
             tex.wrapT = mapWrapMode(THREE, hint.wrapT);
           }
           tex.needsUpdate = true;
+          allTexturesToDispose.add(tex);
         };
 
-        // Seleccionar capas de efecto activas
         let activeEffectsMeta: EffectLayerMeta[];
         if (tracks.meta.isVariantMode) {
           const groups = tracks.meta.variantGroups;
@@ -745,7 +854,6 @@ export class Cutscene3DOverlay {
           activeEffectsMeta = [...tracks.effects];
         }
 
-        // Detectar si el efecto ya incluye un escenario espacial/túnel completo (ej. Muro dimensional)
         const hasFullSpaceBackdrop = activeEffectsMeta.some((em) =>
           Object.keys(em.fxMaterialHints ?? {}).some((mname) =>
             /space_cylind|space_bg|stop_bg|universe|galaxy|dome/i.test(mname),
@@ -754,13 +862,14 @@ export class Cutscene3DOverlay {
 
         let stadiumEnv: StadiumEnvironmentHandle | null = null;
         if (bgMode === 'stadium') {
-          scene.fog = new THREE.FogExp2(0x081326, 0.0014);
+          scene.fog = new THREE.FogExp2(0x081326, 0.00135);
           stadiumEnv = buildStadiumEnvironment(THREE, hasFullSpaceBackdrop);
           scene.add(stadiumEnv.group);
-          loadedTextures.push(...stadiumEnv.textures);
+          for (const t of stadiumEnv.textures) {
+            allTexturesToDispose.add(t);
+          }
         }
 
-        // Resolver lista de actores (1, 2 o 3 aliados + rival si aplica) con módulos 3D reales
         const actorsSpec: readonly ActorSlotSpec[] = tracks.actors?.length
           ? tracks.actors
           : [
@@ -815,7 +924,6 @@ export class Cutscene3DOverlay {
           }
         }
 
-        // Ensamblaje modular en runtime: cuerpo (22 huesos) + cabeza/cara ligada al mismo Skeleton
         const assembleActor = async (
           bodyUrl: string,
           headUrl: string | null,
@@ -865,13 +973,27 @@ export class Cutscene3DOverlay {
                 const tex = await texLoader.loadAsync(`${baseDir}/${relPath}`);
                 configureNdsTexture(tex);
                 tex.flipY = false;
-                loadedTextures.push(tex);
                 return [tname, tex];
               }),
             ),
           ]);
 
         if (finished || !scene || !renderer) {
+          // Asegurar limpieza incluso si se saltó durante el await de carga
+          for (const g of assembledActors) {
+            g.traverse((o) => {
+              const m = o as ThreeNamespace.Mesh;
+              if (m.isMesh) {
+                m.geometry?.dispose();
+                const ms = Array.isArray(m.material) ? m.material : [m.material];
+                for (const mt of ms) {
+                  collectMaterialTextures(mt, allTexturesToDispose);
+                  mt?.dispose();
+                }
+              }
+            });
+          }
+          for (const t of allTexturesToDispose) t.dispose();
           return;
         }
 
@@ -886,7 +1008,15 @@ export class Cutscene3DOverlay {
             for (const mat of mats) {
               const std = mat as ThreeNamespace.MeshStandardMaterial;
               if (!std) continue;
+              collectMaterialTextures(std, allTexturesToDispose);
               configureNdsTexture(std.map);
+              // Garantizar cuerpo/cabeza siempre sólidos y double-sided (cero huecos por culling o alfa)
+              std.side = THREE.DoubleSide;
+              std.depthWrite = true;
+              if (std.transparent) {
+                std.transparent = false;
+                std.alphaTest = 0.5;
+              }
               if (std.name && std.name.includes('no00')) {
                 std.visible = false;
               }
@@ -931,7 +1061,7 @@ export class Cutscene3DOverlay {
           }
         }
 
-        // 3. Efectos (BMA0 + BTA0 + BTP0 + BB/BBY)
+        // 3. Capas de efecto (ordenando opacos/mask primero, translúcidos después, rastreando TODAS las texturas)
         interface ActiveEffectRuntime {
           readonly meta: EffectLayerMeta;
           readonly root: ThreeNamespace.Group;
@@ -971,6 +1101,7 @@ export class Cutscene3DOverlay {
             for (let mi = 0; mi < mats.length; mi++) {
               const mat = mats[mi] as ThreeNamespace.MeshStandardMaterial;
               if (!mat) continue;
+              collectMaterialTextures(mat, allTexturesToDispose);
               const hint = hints[mat.name];
               if (hint) {
                 hintsByName.set(mat.name, hint);
@@ -980,7 +1111,6 @@ export class Cutscene3DOverlay {
               if (texMap && btaMats[mat.name]) {
                 texMap = texMap.clone();
                 texMap.needsUpdate = true;
-                loadedTextures.push(texMap);
               }
               configureNdsTexture(texMap, hint);
 
@@ -1013,7 +1143,7 @@ export class Cutscene3DOverlay {
               materialsByName.set(basic.name, basic);
             }
 
-            mesh.renderOrder = hasTranslucent ? 10 + i : 1 + i;
+            mesh.renderOrder = hasTranslucent ? 12 + i * 2 : 2 + i;
           });
 
           scene.add(eGltf.scene);
@@ -1034,6 +1164,20 @@ export class Cutscene3DOverlay {
 
         const fps = tracks.meta.fps || 15;
         const camKeys = tracks.camera;
+        const climaxCutIndex = Math.max(0, activeTimeline.length - 1);
+        let lastCutIndex = -1;
+        let shakeStrength = 0;
+        let shakeDecayStart = 0;
+
+        const triggerFlash = (isBreak: boolean): void => {
+          if (!flashEl || !enableJuice) return;
+          flashEl.style.background = isBreak
+            ? 'radial-gradient(circle, rgba(254,215,170,0.62) 0%, rgba(239,68,68,0.28) 70%, transparent 100%)'
+            : 'radial-gradient(circle, rgba(255,255,255,0.42) 0%, rgba(186,230,253,0.16) 70%, transparent 100%)';
+          flashEl.classList.remove('is-flash');
+          void flashEl.offsetWidth;
+          flashEl.classList.add('is-flash');
+        };
 
         const findCutForMaster = (mf: number): TimelineCut => {
           for (const c of activeTimeline) {
@@ -1050,6 +1194,7 @@ export class Cutscene3DOverlay {
         const tmpLook1 = new THREE.Vector3();
         const tmpUp = new THREE.Vector3();
         const tmpFwd = new THREE.Vector3();
+        const tmpRight = new THREE.Vector3();
         const tmpQuat = new THREE.Quaternion();
         const tmpParentQuat = new THREE.Quaternion();
         const tmpWorldPos = new THREE.Vector3();
@@ -1071,6 +1216,18 @@ export class Cutscene3DOverlay {
 
           const cut = findCutForMaster(masterFloat);
           const offset = Math.max(0, masterFloat - cut.masterStart);
+
+          // Disparar micro-sacudida + flash medido al entrar en el corte clímax o corte `_1` de ruptura
+          if (cut.index !== lastCutIndex) {
+            const isBreakCut = effectiveBranch === 'fail' && cut.branch === '1';
+            const isClimaxCut = cut.index === climaxCutIndex && activeTimeline.length >= 3;
+            if (enableJuice && (isBreakCut || isClimaxCut)) {
+              shakeStrength = isBreakCut ? 1.35 : 0.65;
+              shakeDecayStart = now;
+              triggerFlash(isBreakCut);
+            }
+            lastCutIndex = cut.index;
+          }
 
           // 1. Actores
           for (const ar of actorRuntimes) {
@@ -1103,7 +1260,7 @@ export class Cutscene3DOverlay {
             }
           }
 
-          // 3. Cámara ROM
+          // 3. Cámara ROM (interpolación estrictamente dentro de `[camRange[0], camRange[1]]` + micro-shake)
           if (camKeys.length > 0) {
             const camFrame = mapCutRange(cut.camRange, offset);
             const i0 = Math.min(camKeys.length - 1, Math.floor(camFrame));
@@ -1120,11 +1277,25 @@ export class Cutscene3DOverlay {
             camera.position.lerpVectors(tmpEye0, tmpEye1, frac);
             const lookTarget = tmpLook0.lerp(tmpLook1, frac);
 
-            const rx0 = k0.rollTrans?.[0] ?? 0;
-            const ry0 = k0.rollTrans?.[1] ?? 1;
-            const rx1 = k1.rollTrans?.[0] ?? 0;
-            const ry1 = k1.rollTrans?.[1] ?? 1;
-            const rollAngle = Math.atan2(rx0 + (rx1 - rx0) * frac, ry0 + (ry1 - ry0) * frac);
+            const roll0 = Math.atan2(k0.rollTrans?.[0] ?? 0, k0.rollTrans?.[1] ?? 1);
+            const roll1 = Math.atan2(k1.rollTrans?.[0] ?? 0, k1.rollTrans?.[1] ?? 1);
+            const rollAngle = lerpAngle(roll0, roll1, frac);
+
+            // Micro-sacudida amortiguada (~380 ms)
+            if (shakeStrength > 0.01) {
+              const dtShake = (now - shakeDecayStart) / 380;
+              if (dtShake >= 1) {
+                shakeStrength = 0;
+              } else {
+                const env = (1 - dtShake) * (1 - dtShake) * shakeStrength;
+                const sx = Math.sin(now * 0.075) * env;
+                const sy = Math.cos(now * 0.095) * env * 0.85;
+                tmpFwd.subVectors(lookTarget, camera.position).normalize();
+                tmpRight.crossVectors(tmpFwd, tmpYAxis).normalize();
+                camera.position.addScaledVector(tmpRight, sx);
+                camera.position.y += sy;
+              }
+            }
 
             camera.up.set(0, 1, 0);
             camera.lookAt(lookTarget);
@@ -1135,13 +1306,12 @@ export class Cutscene3DOverlay {
               camera.lookAt(lookTarget);
             }
 
-            // Ocultar automáticamente el plano de césped si la cámara baja de y = 1.2 o hay túnel espacial
             if (stadiumEnv) {
               stadiumEnv.groundMesh.visible = !hasFullSpaceBackdrop && camera.position.y >= 1.2;
             }
           }
 
-          // 4. Efectos (BCA0 + BMA0 + BTA0 + BTP0 + BB/BBY)
+          // 4. Efectos (BCA0 + BMA0 interpolado + BTA0 interpolado + BTP0 + BB/BBY)
           for (const fx of fxRuntimes) {
             const eRange = cut.effectRanges[fx.meta.index];
             if (!eRange) {
@@ -1150,7 +1320,10 @@ export class Cutscene3DOverlay {
             }
             fx.root.visible = true;
             const eFrame = mapCutRange(eRange, offset);
-            const eFrameInt = Math.min(fx.meta.totalFrames - 1, Math.floor(eFrame));
+            const maxF = Math.max(0, fx.meta.totalFrames - 1);
+            const ef0 = Math.min(maxF, Math.floor(eFrame));
+            const ef1 = Math.min(maxF, Math.min(eRange[1], ef0 + 1));
+            const eFrac = eFrame - Math.floor(eFrame);
             fx.mixer.setTime(eFrame / fps);
 
             const bmaMats = fx.meta.bma?.materials ?? {};
@@ -1158,7 +1331,13 @@ export class Cutscene3DOverlay {
               const mat = fx.materialsByName.get(mname);
               if (!mat) continue;
               const alphaArr = track.alpha;
-              const a = alphaArr ? alphaArr[Math.min(eFrameInt, alphaArr.length - 1)] : 1;
+              const a = alphaArr
+                ? lerpNum(
+                    alphaArr[Math.min(ef0, alphaArr.length - 1)],
+                    alphaArr[Math.min(ef1, alphaArr.length - 1)],
+                    eFrac,
+                  )
+                : 1;
               mat.opacity = a;
               mat.visible = a > 0.01;
               if (Array.isArray(track.diffuse) && track.diffuse.length > 0) {
@@ -1167,9 +1346,14 @@ export class Cutscene3DOverlay {
                   mat.color.setRGB(d[0], d[1], d[2]);
                 } else {
                   const framesRgb = track.diffuse as readonly (readonly number[])[];
-                  const d = framesRgb[Math.min(eFrameInt, framesRgb.length - 1)];
-                  if (d && d.length >= 3) {
-                    mat.color.setRGB(d[0], d[1], d[2]);
+                  const d0 = framesRgb[Math.min(ef0, framesRgb.length - 1)];
+                  const d1 = framesRgb[Math.min(ef1, framesRgb.length - 1)];
+                  if (d0 && d1 && d0.length >= 3 && d1.length >= 3) {
+                    mat.color.setRGB(
+                      lerpNum(d0[0], d1[0], eFrac),
+                      lerpNum(d0[1], d1[1], eFrac),
+                      lerpNum(d0[2], d1[2], eFrac),
+                    );
                   }
                 }
               }
@@ -1180,11 +1364,11 @@ export class Cutscene3DOverlay {
               const mat = fx.materialsByName.get(mname);
               const tex = mat?.map;
               if (!tex) continue;
-              const scS = sampleTrackNum(track.scaleS, eFrameInt, 1);
-              const scT = sampleTrackNum(track.scaleT, eFrameInt, 1);
-              const rot = sampleTrackNum(track.rot, eFrameInt, 0);
-              const trS = sampleTrackNum(track.transS, eFrameInt, 0);
-              const trT = sampleTrackNum(track.transT, eFrameInt, 0);
+              const scS = sampleTrackInterp(track.scaleS, ef0, ef1, eFrac, 1);
+              const scT = sampleTrackInterp(track.scaleT, ef0, ef1, eFrac, 1);
+              const rot = sampleAngleInterp(track.rot, ef0, ef1, eFrac, 0);
+              const trS = sampleTrackInterp(track.transS, ef0, ef1, eFrac, 0);
+              const trT = sampleTrackInterp(track.transT, ef0, ef1, eFrac, 0);
               tex.repeat.set(scS, scT);
               tex.offset.set(trS, trT);
               tex.rotation = rot;
@@ -1194,7 +1378,7 @@ export class Cutscene3DOverlay {
             for (const [mname, texList] of Object.entries(btpMats)) {
               const mat = fx.materialsByName.get(mname);
               if (!mat || texList.length === 0) continue;
-              const tname = texList[Math.min(eFrameInt, texList.length - 1)];
+              const tname = texList[Math.min(ef0, texList.length - 1)];
               const tex =
                 fxTexturesByName.get(`e${fx.meta.index}_${tname}`) ?? fxTexturesByName.get(tname);
               if (tex && mat.map !== tex) {

@@ -2943,3 +2943,34 @@ body {
   border-color: #38bdf8;
   color: #f8fafc;
 }
+
+.cutscene3d-flash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 4;
+}
+.cutscene3d-flash.is-flash {
+  animation: ie2CutsceneFlash 360ms ease-out forwards;
+}
+@keyframes ie2CutsceneFlash {
+  0% { opacity: 0.92; }
+  100% { opacity: 0; }
+}
+
+.duel-dock,
+.duel-result-card,
+.duel-goal-card {
+  animation: ie2OverlayPop 160ms cubic-bezier(0.2, 0.85, 0.3, 1) both;
+}
+@keyframes ie2OverlayPop {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}

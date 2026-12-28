@@ -156,6 +156,8 @@ export class MatchScene extends Phaser.Scene {
   private passIgnoreUntil = 0;
   private gkPassScheduledAt: number | null = null;
   private rivalAiCooldownUntil = 0;
+  private aiLiveSubCheckAt = 0;
+  private aiSubsUsed = 0;
   private participatedBlueRomIds = new Set<number>();
 
   private cameraSnapUntil = 0;
@@ -556,6 +558,8 @@ export class MatchScene extends Phaser.Scene {
 
     this.homeScore = 0;
     this.awayScore = 0;
+    this.aiSubsUsed = 0;
+    this.aiLiveSubCheckAt = 0;
     this.currentHalf = 1;
     this.remainingSeconds = HALF_DURATION_SECONDS;
     this.lastDisplayedSecond = HALF_DURATION_SECONDS;
@@ -649,8 +653,10 @@ export class MatchScene extends Phaser.Scene {
           : this.findClosestLooseBallChaser(this.redPlayers, now, false)
         : null;
 
-    // Determinar qué único rival rojo presiona al portador del balón
+    // Determinar qué único rival rojo presiona al portador y qué defensa cierra la línea de tiro
     const pressingRival = this.findPressingRival(now);
+    const shootingLaneBlocker = this.findShootingLaneBlocker(now, pressingRival);
+    this.maybePerformAiLiveSub(now);
 
     // Actualizar equipo azul (11 jugadores con basculación en bloque)
     let carrierMoved = false;
@@ -669,13 +675,19 @@ export class MatchScene extends Phaser.Scene {
       blue.setDepth(20 + blue.y * 0.01);
     }
 
-    // Actualizar equipo rojo (11 jugadores con basculación en bloque)
+    // Actualizar equipo rojo (11 jugadores con IA adaptativa y desmarques)
     for (const red of this.redPlayers) {
       const bounds = red.role === 'POR' ? RED_GK_BOUNDS : PLAYABLE_BOUNDS;
       if (red.role === 'POR') {
         red.clearManualPath();
       }
-      const autoTarget = this.computeRedAutoTarget(red, pressingRival, redLooseBallChaser);
+      const autoTarget = this.computeRedAutoTarget(
+        red,
+        pressingRival,
+        shootingLaneBlocker,
+        redLooseBallChaser,
+        now,
+      );
       const moved = red.updateEntity(deltaSeconds, bounds, now, autoTarget);
       if (this.ballCarrier === red) {
         carrierMoved = moved;
@@ -931,6 +943,48 @@ export class MatchScene extends Phaser.Scene {
     };
   }
 
+  private getRivalAiStyle(): {
+    readonly isChaos: boolean;
+    readonly pressRadiusBonus: number;
+    readonly tempoCooldownMs: number;
+    readonly longShotBaseChance: number;
+    readonly carrySpeedBonus: number;
+    readonly liveSubPeThreshold: number;
+  } {
+    const isChaos =
+      this.activePresetId === 'top' ||
+      Boolean(this.activeMatchSetup?.awayTeamName.toLowerCase().includes('caos'));
+    return isChaos
+      ? {
+          isChaos: true,
+          pressRadiusBonus: 42,
+          tempoCooldownMs: 560,
+          longShotBaseChance: 0.34,
+          carrySpeedBonus: 16,
+          liveSubPeThreshold: 0.42,
+        }
+      : {
+          isChaos: false,
+          pressRadiusBonus: 0,
+          tempoCooldownMs: 740,
+          longShotBaseChance: 0.2,
+          carrySpeedBonus: 10,
+          liveSubPeThreshold: 0.34,
+        };
+  }
+
+  private getRivalDynamicStance(): TeamTactic {
+    const scoreDiff = this.awayScore - this.homeScore;
+    const isLateGame = this.currentHalf === 2 && this.remainingSeconds <= 65;
+    if (scoreDiff < 0) {
+      return 'offensive';
+    }
+    if (scoreDiff > 0 && isLateGame) {
+      return 'defensive';
+    }
+    return 'balanced';
+  }
+
   private findPressingRival(now: number): PlayerEntity | null {
     if (this.ballCarrier !== null && this.ballCarrier.team === 'rival') {
       return null;
@@ -940,8 +994,12 @@ export class MatchScene extends Phaser.Scene {
       ? { x: this.ballCarrier.x, y: this.ballCarrier.y }
       : { x: this.ball.x, y: this.ball.y };
 
+    const style = this.getRivalAiStyle();
+    const stance = this.getRivalDynamicStance();
+    const stanceBonus = stance === 'offensive' ? 45 : stance === 'defensive' ? -25 : 0;
+
     let closest: PlayerEntity | null = null;
-    let closestDist = RIVAL_PRESS_RADIUS;
+    let closestDist = RIVAL_PRESS_RADIUS + style.pressRadiusBonus + stanceBonus;
 
     for (const red of this.redPlayers) {
       if (red.role === 'POR' || red.isStunned(now) || red.isImmune(now)) {
@@ -958,11 +1016,47 @@ export class MatchScene extends Phaser.Scene {
     return closest;
   }
 
+  /**
+   * Elige un defensa rival distinto al presionador para cerrar la línea de tiro entre el portador azul y la portería roja.
+   */
+  private findShootingLaneBlocker(
+    now: number,
+    pressingRival: PlayerEntity | null,
+  ): PlayerEntity | null {
+    if (!this.ballCarrier || this.ballCarrier.team !== 'player') {
+      return null;
+    }
+    const carrier = this.ballCarrier;
+    if (carrier.y > PITCH_CY + 140) {
+      return null;
+    }
+    const midX = (carrier.x + PITCH_CX) * 0.5;
+    const midY = (carrier.y + PITCH_TOP + 120) * 0.5;
+
+    let best: PlayerEntity | null = null;
+    let bestDist = 340;
+    for (const red of this.redPlayers) {
+      if (red === pressingRival || red.role === 'POR' || red.isStunned(now)) continue;
+      if (red.role !== 'DEF' && red.role !== 'MC') continue;
+      const d = distanceBetween({ x: red.x, y: red.y }, { x: midX, y: midY });
+      if (d < bestDist) {
+        bestDist = d;
+        best = red;
+      }
+    }
+    return best;
+  }
+
   private computeRedAutoTarget(
     rival: PlayerEntity,
     pressingRival: PlayerEntity | null,
+    shootingLaneBlocker: PlayerEntity | null,
     looseBallChaser: PlayerEntity | null,
+    now: number,
   ): AutoMoveTarget | null {
+    const style = this.getRivalAiStyle();
+    const stance = this.getRivalDynamicStance();
+
     // Portero rival fijo dentro de su área pequeña y nunca avanza con el balón
     if (rival.role === 'POR') {
       if (this.ballCarrier === rival) {
@@ -990,16 +1084,18 @@ export class MatchScene extends Phaser.Scene {
         }
       }
       if (nearestThreat) {
-        // Abrir hacia la banda más despejada en lugar de chocar de frente
         const dodgeDir = rival.x >= nearestThreat.x ? 1 : -1;
-        aimX = clamp(rival.x + dodgeDir * 240, PITCH_LEFT + 90, PITCH_RIGHT - 90);
+        aimX = clamp(rival.x + dodgeDir * 220, PITCH_LEFT + 80, PITCH_RIGHT - 80);
       } else {
-        aimX = clamp(PITCH_CX + (rival.homeX - PITCH_CX) * 0.25, PITCH_LEFT + 140, PITCH_RIGHT - 140);
+        // Si va ganando al final, abre hacia las bandas para asegurar posesión; si pierde, ataca el centro
+        const wingBias = stance === 'defensive' ? 0.55 : stance === 'offensive' ? 0.15 : 0.28;
+        aimX = clamp(PITCH_CX + (rival.homeX - PITCH_CX) * wingBias, PITCH_LEFT + 115, PITCH_RIGHT - 115);
       }
+      const stanceSpeed = stance === 'offensive' ? 10 : stance === 'defensive' ? -4 : 0;
       return {
         x: aimX,
-        y: PITCH_BOTTOM - 135,
-        speedPxPerSec: RIVAL_CARRY_SPEED_PX + 10,
+        y: stance === 'defensive' && rival.y > PITCH_CY + 140 ? rival.y - 40 : PITCH_BOTTOM - 125,
+        speedPxPerSec: RIVAL_CARRY_SPEED_PX + style.carrySpeedBonus + stanceSpeed,
       };
     }
 
@@ -1008,39 +1104,76 @@ export class MatchScene extends Phaser.Scene {
       return {
         x: this.ball.x,
         y: this.ball.y,
-        speedPxPerSec: RIVAL_PRESS_SPEED_PX,
+        speedPxPerSec: RIVAL_PRESS_SPEED_PX + (style.isChaos ? 8 : 0),
       };
     }
 
-    // Solo el rival más cercano dentro del radio de acción presiona al portador
+    // Un único rival presiona al portador azul
     if (rival === pressingRival) {
       const chaseX = this.ballCarrier ? this.ballCarrier.x : this.ball.x;
       const chaseY = this.ballCarrier ? this.ballCarrier.y : this.ball.y;
+      const pressBoost = (stance === 'offensive' ? 10 : 0) + (style.isChaos ? 6 : 0);
       return {
         x: chaseX,
         y: chaseY,
-        speedPxPerSec: RIVAL_PRESS_SPEED_PX,
+        speedPxPerSec: RIVAL_PRESS_SPEED_PX + pressBoost,
       };
     }
 
-    // Resto del bloque rival bascula manteniendo su formación
+    // Segundo defensor cierra línea de tiro entre el portador azul y la portería roja
+    if (rival === shootingLaneBlocker && this.ballCarrier && this.ballCarrier.team === 'player') {
+      const blockX = clamp(
+        Phaser.Math.Linear(this.ballCarrier.x, PITCH_CX, 0.42),
+        PITCH_LEFT + 70,
+        PITCH_RIGHT - 70,
+      );
+      const blockY = clamp(
+        Phaser.Math.Linear(this.ballCarrier.y, PITCH_TOP + 90, 0.45),
+        PITCH_TOP + 125,
+        PITCH_BOTTOM - 140,
+      );
+      return {
+        x: blockX,
+        y: blockY,
+        speedPxPerSec: RIVAL_CATCHUP_SPEED_PX + 16,
+      };
+    }
+
+    // Juego sin balón en ataque rival: desmarques diagonales y amplitud a bandas para abrir líneas de pase
+    const stanceShiftY = stance === 'offensive' ? 115 : stance === 'defensive' ? -105 : 0;
     const ballShiftY = this.ball.y - PITCH_CY;
-    const shiftFactor = this.ballCarrier?.team === 'rival' ? 0.64 : 0.54;
+    const shiftFactor = this.ballCarrier?.team === 'rival' ? 0.66 : 0.54;
+
+    let dynamicRunX = 0;
+    let dynamicRunY = 0;
+    if (this.ballCarrier?.team === 'rival' && (rival.role === 'DEL' || rival.role === 'MC')) {
+      const carrier = this.ballCarrier;
+      // Abrir hacia la banda opuesta al portador o hacer diagonal a la espalda
+      const sideSign = rival.homeX >= PITCH_CX ? 1 : -1;
+      const wave = Math.sin(now * 0.0014 + rival.homeX * 0.015);
+      dynamicRunX = sideSign * (style.isChaos ? 92 : 70) + wave * 36;
+      if (rival.role === 'DEL' && carrier.y > PITCH_CY - 200) {
+        dynamicRunY = stance === 'defensive' ? 25 : style.isChaos ? 125 : 95;
+      } else if (rival.role === 'MC') {
+        dynamicRunY = stance === 'offensive' ? 85 : 40;
+      }
+    }
+
     const targetX = clamp(
-      rival.homeX + (this.ball.x - PITCH_CX) * 0.14,
-      PITCH_LEFT + 38,
-      PITCH_RIGHT - 38,
+      rival.homeX + (this.ball.x - PITCH_CX) * 0.14 + dynamicRunX,
+      PITCH_LEFT + 44,
+      PITCH_RIGHT - 44,
     );
     const targetY = clamp(
-      rival.homeY + ballShiftY * shiftFactor,
-      PITCH_TOP + 135,
-      PITCH_BOTTOM - 120,
+      rival.homeY + ballShiftY * shiftFactor + stanceShiftY + dynamicRunY,
+      PITCH_TOP + 125,
+      PITCH_BOTTOM - 110,
     );
     const dist = distanceBetween({ x: rival.x, y: rival.y }, { x: targetX, y: targetY });
     return {
       x: targetX,
       y: targetY,
-      speedPxPerSec: dist > 170 ? RIVAL_CATCHUP_SPEED_PX : RIVAL_ZONE_SPEED_PX,
+      speedPxPerSec: dist > 155 ? RIVAL_CATCHUP_SPEED_PX + 8 : RIVAL_ZONE_SPEED_PX + 4,
     };
   }
 
@@ -1056,9 +1189,12 @@ export class MatchScene extends Phaser.Scene {
     }
 
     const carrier = this.ballCarrier;
+    const style = this.getRivalAiStyle();
+    const stance = this.getRivalDynamicStance();
 
-    // 1. Si llega al área rival, dispara a portería
-    if (carrier.y >= PITCH_BOTTOM - RIVAL_SHOT_ZONE_DEPTH && !this.blueKeeper.isImmune(now)) {
+    // 1. Si llega al área rival (antes si va perdiendo), dispara a portería
+    const effectiveShotDepth = RIVAL_SHOT_ZONE_DEPTH + (stance === 'offensive' ? 45 : 0);
+    if (carrier.y >= PITCH_BOTTOM - effectiveShotDepth && !this.blueKeeper.isImmune(now)) {
       this.startRivalShotDuel(carrier, this.blueKeeper);
       return;
     }
@@ -1067,17 +1203,26 @@ export class MatchScene extends Phaser.Scene {
       return;
     }
 
-    // 2. Si pasa el mediocampo y tiene un Tiro Lejano [L] pagable, puede disparar desde lejos
-    if (carrier.y >= PITCH_CY - 40 && !this.blueKeeper.isImmune(now)) {
+    // 2. Decisión inteligente de Tiro Lejano [L] según marcador, distancia, potencia y PT
+    if (carrier.y >= PITCH_CY - 20 && !this.blueKeeper.isImmune(now)) {
       const longShots = getAffordableLongShots(carrier.profile);
-      if (longShots.length > 0 && Math.random() < 0.28) {
-        this.rivalAiCooldownUntil = now + 1800;
-        this.startRivalShotDuel(carrier, this.blueKeeper, longShots[0]);
-        return;
+      if (longShots.length > 0 && stance !== 'defensive') {
+        const bestLong = longShots[0];
+        const hasGoodPower = bestLong.basePower >= 40 || stance === 'offensive';
+        const ptReserveOk = carrier.profile.stats.pt >= bestLong.ptCost + 10 || stance === 'offensive';
+        const prob =
+          style.longShotBaseChance +
+          (stance === 'offensive' ? 0.14 : 0) +
+          (carrier.y > PITCH_CY + 180 ? 0.1 : 0);
+        if (hasGoodPower && ptReserveOk && Math.random() < prob) {
+          this.rivalAiCooldownUntil = now + 2000;
+          this.startRivalShotDuel(carrier, this.blueKeeper, bestLong);
+          return;
+        }
       }
     }
 
-    // 3. Buscar pase a un compañero desmarcado hacia delante o bandas (especialmente si hay presión azul)
+    // 3. Buscar pase a un compañero desmarcado (vertical si va perdiendo, posesión segura si gana al final)
     let closestBlueAhead = Number.POSITIVE_INFINITY;
     for (const blue of this.bluePlayers) {
       if (blue.role === 'POR' || blue.isStunned(now)) continue;
@@ -1086,9 +1231,10 @@ export class MatchScene extends Phaser.Scene {
       if (d < closestBlueAhead) closestBlueAhead = d;
     }
 
-    const underPressure = closestBlueAhead < 165;
-    if (!underPressure && Math.random() > 0.35) {
-      this.rivalAiCooldownUntil = now + 700;
+    const underPressure = closestBlueAhead < (style.isChaos ? 185 : 165);
+    const passDesire = stance === 'defensive' ? 0.55 : stance === 'offensive' ? 0.45 : 0.36;
+    if (!underPressure && Math.random() > passDesire) {
+      this.rivalAiCooldownUntil = now + style.tempoCooldownMs;
       return;
     }
 
@@ -1097,9 +1243,10 @@ export class MatchScene extends Phaser.Scene {
     for (const mate of this.redPlayers) {
       if (mate === carrier || mate.role === 'POR' || mate.isStunned(now)) continue;
       const dist = distanceBetween({ x: carrier.x, y: carrier.y }, { x: mate.x, y: mate.y });
-      if (dist < 110 || dist > MAX_PASS_RANGE + 20) continue;
+      if (dist < 95 || dist > MAX_PASS_RANGE + 20) continue;
       const forwardGain = mate.y - carrier.y;
-      if (forwardGain < -35) continue;
+      if (stance !== 'defensive' && forwardGain < -35) continue;
+      if (stance === 'defensive' && forwardGain < -120) continue;
 
       let minBlueToMate = Number.POSITIVE_INFINITY;
       for (const blue of this.bluePlayers) {
@@ -1107,9 +1254,14 @@ export class MatchScene extends Phaser.Scene {
         const db = distanceBetween({ x: mate.x, y: mate.y }, { x: blue.x, y: blue.y });
         if (db < minBlueToMate) minBlueToMate = db;
       }
-      if (minBlueToMate < 72) continue;
+      if (minBlueToMate < 68) continue;
 
-      const score = forwardGain * 1.15 + Math.min(minBlueToMate, 220) * 0.9 - Math.abs(dist - 220) * 0.2;
+      const forwardWeight = stance === 'offensive' ? 1.4 : stance === 'defensive' ? 0.35 : 1.1;
+      const spaceWeight = stance === 'defensive' ? 1.35 : 0.9;
+      const score =
+        forwardGain * forwardWeight +
+        Math.min(minBlueToMate, 220) * spaceWeight -
+        Math.abs(dist - 205) * 0.2;
       if (score > bestScore) {
         bestScore = score;
         bestMate = mate;
@@ -1117,7 +1269,7 @@ export class MatchScene extends Phaser.Scene {
     }
 
     if (bestMate) {
-      this.rivalAiCooldownUntil = now + 1150;
+      this.rivalAiCooldownUntil = now + (style.isChaos ? 920 : 1120);
       this.launchGroundPass(
         carrier,
         { x: bestMate.x, y: bestMate.y },
@@ -1127,8 +1279,114 @@ export class MatchScene extends Phaser.Scene {
         bestMate,
       );
     } else {
-      this.rivalAiCooldownUntil = now + 650;
+      this.rivalAiCooldownUntil = now + style.tempoCooldownMs;
     }
+  }
+
+  /**
+   * Micro-feedback visual en el campo 2D (sacudida suave de cámara y destello en impactos/goles).
+   */
+  private triggerPitchFeedback(kind: 'duel' | 'block' | 'goal'): void {
+    const cam = this.cameras?.main;
+    if (!cam) return;
+    if (kind === 'goal') {
+      cam.shake(260, 0.01);
+      cam.flash(220, 250, 204, 21, false);
+    } else if (kind === 'block') {
+      cam.shake(175, 0.0065);
+    } else {
+      cam.shake(125, 0.004);
+    }
+  }
+
+  private maybePerformAiLiveSub(now: number): void {
+    if (
+      now < this.aiLiveSubCheckAt ||
+      this.aiSubsUsed >= 3 ||
+      !this.activeMatchSetup ||
+      this.redBench.length === 0
+    ) {
+      return;
+    }
+    this.aiLiveSubCheckAt = now + 7500;
+    const style = this.getRivalAiStyle();
+    for (let i = 0; i < this.redPlayers.length; i++) {
+      const outEntity = this.redPlayers[i];
+      if (outEntity.role === 'POR' || outEntity === this.ballCarrier || outEntity.isStunned(now)) {
+        continue;
+      }
+      const peRatio =
+        outEntity.profile.stats.maxPe > 0
+          ? outEntity.profile.stats.pe / outEntity.profile.stats.maxPe
+          : 1;
+      if (peRatio >= style.liveSubPeThreshold) {
+        continue;
+      }
+      if (this.substituteRedPlayer(i)) {
+        this.aiSubsUsed += 1;
+        this.topHud?.setStatus(
+          `🔄 Cambio rival: entra ${this.redPlayers[i].shortName} por ${outEntity.shortName}.`,
+        );
+        break;
+      }
+    }
+  }
+
+  private substituteRedPlayer(starterIndex: number): boolean {
+    if (!this.activeMatchSetup || this.redBench.length === 0) {
+      return false;
+    }
+    const outEntity = this.redPlayers[starterIndex];
+    if (!outEntity || outEntity.role === 'POR') {
+      return false;
+    }
+    // Preferir suplente de misma posición o con mayor PE disponible
+    let benchIdx = this.redBench.findIndex((b) => b.profile.role === outEntity.role);
+    if (benchIdx === -1) {
+      benchIdx = this.redBench.findIndex((b) => b.profile.role !== 'POR');
+    }
+    if (benchIdx === -1) {
+      return false;
+    }
+    const inBp = this.redBench[benchIdx];
+    const slotBp = this.activeMatchSetup.redSquad[starterIndex];
+    const assignedProfile =
+      inBp.profile.role === outEntity.role
+        ? inBp.profile
+        : { ...inBp.profile, role: outEntity.role };
+    const newBp: PvpPlayerBlueprint = {
+      ...inBp,
+      profile: assignedProfile,
+      homeX: outEntity.homeX,
+      homeY: outEntity.homeY,
+      spawnX: slotBp?.spawnX ?? outEntity.homeX,
+      spawnY: slotBp?.spawnY ?? outEntity.homeY,
+    };
+    const newEntity = new PlayerEntity(this, outEntity.x, outEntity.y, {
+      profile: assignedProfile,
+      team: 'rival',
+      homeX: outEntity.homeX,
+      homeY: outEntity.homeY,
+      spriteKey: this.getSpriteTextureKey(newBp, 'away'),
+      facingX: 0,
+      facingY: 1,
+    });
+    newEntity.setDepth(outEntity.depth);
+    this.redBench[benchIdx] = {
+      profile: outEntity.profile,
+      romId: outEntity.profile.romId,
+      faceId: outEntity.profile.faceId,
+      faceUrl: outEntity.profile.faceUrl,
+      homeX: 0,
+      homeY: 0,
+      spawnX: 0,
+      spawnY: 0,
+    };
+    this.redPlayers[starterIndex] = newEntity;
+    this.activeMatchSetup.redSquad[starterIndex] = newBp;
+    this.allPlayers = [...this.bluePlayers, ...this.redPlayers];
+    outEntity.destroy();
+    return true;
   }
 
   private checkDuelTrigger(now: number): void {
@@ -1376,6 +1634,12 @@ export class MatchScene extends Phaser.Scene {
     // La posesión cambia únicamente según el resultado del duelo
     this.assignBallCarrier(winnerEntity, this.time.now);
     loserEntity.clearManualPath();
+    if (
+      attackerChoice.action === 'SUPERTECNICA' ||
+      defenderChoice.action === 'SUPERTECNICA'
+    ) {
+      this.triggerPitchFeedback('duel');
+    }
 
     const finalize = (): void => {
       const resumeNow = this.time.now;
@@ -1747,6 +2011,7 @@ export class MatchScene extends Phaser.Scene {
                 applyShotBlockResourceCosts(rivalBlocker.profile, blockResult);
 
                 this.topHud?.setStatus(blockResult.summaryText);
+                this.triggerPitchFeedback('block');
                 this.duelOverlay?.showShotBlockResult(
                   rivalBlocker.profile,
                   shooter.profile,
@@ -1947,6 +2212,7 @@ export class MatchScene extends Phaser.Scene {
 
                 this.topHud?.updateDuelStats(blueBlocker.profile, shooter.profile, 'BLOQUEO', 'TIRADOR');
                 this.topHud?.setStatus(blockResult.summaryText);
+                this.triggerPitchFeedback('block');
 
                 this.duelOverlay?.showShotBlockResult(
                   blueBlocker.profile,
@@ -2085,6 +2351,9 @@ export class MatchScene extends Phaser.Scene {
         this.awayScore += 1;
       }
       this.topHud?.setScore(this.homeScore, this.awayScore);
+      this.triggerPitchFeedback('goal');
+    } else if (keeperChoice.isHissatsu) {
+      this.triggerPitchFeedback('duel');
     }
 
     const userWon = isPlayerShooting ? result.isGoal : !result.isGoal;
@@ -2322,7 +2591,7 @@ export class MatchScene extends Phaser.Scene {
     }
     // La IA sustituye hasta 2 titulares de campo cansados (< 65% PE) en el descanso
     let subsDone = 0;
-    for (let i = 0; i < this.redPlayers.length && subsDone < 2; i++) {
+    for (let i = 0; i < this.redPlayers.length && subsDone < 2 && this.aiSubsUsed < 4; i++) {
       const outEntity = this.redPlayers[i];
       if (outEntity.role === 'POR') {
         continue;
@@ -2334,51 +2603,10 @@ export class MatchScene extends Phaser.Scene {
       if (peRatio >= 0.65) {
         continue;
       }
-      const benchIdx = this.redBench.findIndex((b) => b.profile.role !== 'POR');
-      if (benchIdx === -1) {
-        break;
+      if (this.substituteRedPlayer(i)) {
+        subsDone += 1;
+        this.aiSubsUsed += 1;
       }
-      const inBp = this.redBench[benchIdx];
-      const slotBp = this.activeMatchSetup.redSquad[i];
-      const assignedProfile =
-        inBp.profile.role === outEntity.role
-          ? inBp.profile
-          : { ...inBp.profile, role: outEntity.role };
-      const newBp: PvpPlayerBlueprint = {
-        ...inBp,
-        profile: assignedProfile,
-        homeX: outEntity.homeX,
-        homeY: outEntity.homeY,
-        spawnX: slotBp?.spawnX ?? outEntity.homeX,
-        spawnY: slotBp?.spawnY ?? outEntity.homeY,
-      };
-      const newEntity = new PlayerEntity(this, outEntity.x, outEntity.y, {
-        profile: assignedProfile,
-        team: 'rival',
-        homeX: outEntity.homeX,
-        homeY: outEntity.homeY,
-        spriteKey: this.getSpriteTextureKey(newBp, 'away'),
-        facingX: 0,
-        facingY: 1,
-      });
-      newEntity.setDepth(outEntity.depth);
-      this.redBench[benchIdx] = {
-        profile: outEntity.profile,
-        romId: outEntity.profile.romId,
-        faceId: outEntity.profile.faceId,
-        faceUrl: outEntity.profile.faceUrl,
-        homeX: 0,
-        homeY: 0,
-        spawnX: 0,
-        spawnY: 0,
-      };
-      this.redPlayers[i] = newEntity;
-      this.activeMatchSetup.redSquad[i] = newBp;
-      outEntity.destroy();
-      subsDone += 1;
-    }
-    if (subsDone > 0) {
-      this.allPlayers = [...this.bluePlayers, ...this.redPlayers];
     }
   }
 
