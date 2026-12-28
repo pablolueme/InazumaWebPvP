@@ -68,6 +68,7 @@ interface TimelineCut {
   readonly index: number;
   readonly cutNum: string;
   readonly branch?: string;
+  readonly fps?: number;
   readonly masterStart: number;
   readonly masterEnd: number;
   readonly camRange: readonly [number, number];
@@ -1374,7 +1375,8 @@ export class Cutscene3DOverlay {
         const tmpEye1 = new THREE.Vector3();
         const tmpLook0 = new THREE.Vector3();
         const tmpLook1 = new THREE.Vector3();
-        const tmpUp = new THREE.Vector3();
+        const tmpUp = new THREE.Vector3(0, 1, 0);
+        const lastValidUp = new THREE.Vector3(0, 1, 0);
         const tmpFwd = new THREE.Vector3();
         const tmpRight = new THREE.Vector3();
         const tmpQuat = new THREE.Quaternion();
@@ -1382,16 +1384,24 @@ export class Cutscene3DOverlay {
         const tmpWorldPos = new THREE.Vector3();
         const tmpCamPos = new THREE.Vector3();
         const tmpYAxis = new THREE.Vector3(0, 1, 0);
+        const tmpZFallback = new THREE.Vector3(0, 0, -1);
 
         const startTs = performance.now();
         let exitTriggered = false;
+        let masterAccum = 0;
+        let lastTickTs = startTs;
 
         const tick = (now: number): void => {
           if (finished || !renderer || !scene) {
             return;
           }
 
-          const masterFloat = ((now - startTs) / 1000) * fps * playbackSpeed;
+          const dtSec = Math.min(0.1, Math.max(0, (now - lastTickTs) / 1000));
+          lastTickTs = now;
+          const prevCut = findCutForMaster(masterAccum);
+          const effectiveFps = prevCut.fps ?? fps;
+          masterAccum += dtSec * effectiveFps * playbackSpeed;
+          const masterFloat = masterAccum;
           if (!exitTriggered && masterFloat >= masterTotal - 2.6 && wipeEl) {
             exitTriggered = true;
             wipeEl.classList.remove('is-enter');
@@ -1407,6 +1417,7 @@ export class Cutscene3DOverlay {
 
           // Disparar micro-sacudida + flash medido al entrar en el corte clímax o corte `_1` de ruptura
           if (cut.index !== lastCutIndex) {
+            lastValidUp.set(0, 1, 0);
             const isBreakCut = effectiveBranch === 'fail' && cut.branch === '1';
             const isClimaxCut = cut.index === climaxCutIndex && activeTimeline.length >= 3;
             if (enableJuice && (isBreakCut || isClimaxCut)) {
@@ -1476,27 +1487,45 @@ export class Cutscene3DOverlay {
             const roll1 = Math.atan2(k1.rollTrans?.[0] ?? 0, k1.rollTrans?.[1] ?? 1);
             const rollAngle = lerpAngle(roll0, roll1, frac);
 
-            // Micro-sacudida amortiguada (~380 ms)
-            if (shakeStrength > 0.01) {
-              const dtShake = (now - shakeDecayStart) / 380;
-              if (dtShake >= 1) {
-                shakeStrength = 0;
-              } else {
-                const env = (1 - dtShake) * (1 - dtShake) * shakeStrength;
-                const sx = Math.sin(now * 0.075) * env;
-                const sy = Math.cos(now * 0.095) * env * 0.85;
-                tmpFwd.subVectors(lookTarget, camera.position).normalize();
-                tmpRight.crossVectors(tmpFwd, tmpYAxis).normalize();
-                camera.position.addScaledVector(tmpRight, sx);
-                camera.position.y += sy;
-              }
-            }
+            // Vector `fwd` seguro ante frames degenerados (eye == lookat) y gimbal lock vertical
+            tmpFwd.subVectors(lookTarget, camera.position);
+            const fwdLen = tmpFwd.length();
+            if (fwdLen > 1e-4) {
+              tmpFwd.divideScalar(fwdLen);
 
-            camera.up.set(0, 1, 0);
-            camera.lookAt(lookTarget);
-            if (Math.abs(rollAngle) > 1e-4) {
-              tmpFwd.subVectors(lookTarget, camera.position).normalize();
-              tmpUp.set(0, 1, 0).applyAxisAngle(tmpFwd, rollAngle);
+              // Construir vector `up` libre de gimbal lock cuando eye y lookat casi coinciden en vertical
+              if (Math.abs(tmpFwd.y) > 0.985) {
+                tmpUp.copy(lastValidUp);
+                tmpUp.addScaledVector(tmpFwd, -tmpUp.dot(tmpFwd));
+                if (tmpUp.lengthSq() < 1e-5) {
+                  tmpUp.copy(tmpZFallback).addScaledVector(tmpFwd, -tmpZFallback.dot(tmpFwd));
+                }
+                tmpUp.normalize();
+              } else {
+                tmpUp.set(0, 1, 0);
+                tmpUp.addScaledVector(tmpFwd, -tmpUp.dot(tmpFwd)).normalize();
+              }
+              lastValidUp.copy(tmpUp);
+
+              if (Math.abs(rollAngle) > 1e-4) {
+                tmpUp.applyAxisAngle(tmpFwd, rollAngle).normalize();
+              }
+
+              // Micro-sacudida amortiguada (~380 ms) usando `tmpUp` estable
+              if (shakeStrength > 0.01) {
+                const dtShake = (now - shakeDecayStart) / 380;
+                if (dtShake >= 1) {
+                  shakeStrength = 0;
+                } else {
+                  const env = (1 - dtShake) * (1 - dtShake) * shakeStrength;
+                  const sx = Math.sin(now * 0.075) * env;
+                  const sy = Math.cos(now * 0.095) * env * 0.85;
+                  tmpRight.crossVectors(tmpFwd, tmpUp).normalize();
+                  camera.position.addScaledVector(tmpRight, sx);
+                  camera.position.addScaledVector(tmpUp, sy);
+                }
+              }
+
               camera.up.copy(tmpUp);
               camera.lookAt(lookTarget);
             }
@@ -1554,7 +1583,29 @@ export class Cutscene3DOverlay {
               }
             }
 
+            // BTP0 ANTES que BTA0: así si el material tiene ambos, el nuevo frame del flipbook recibe el UV SRT0 en el mismo tick
+            const btpMats = fx.meta.btp?.materials ?? {};
             const btaMats = fx.meta.bta?.materials ?? {};
+            for (const [mname, texList] of Object.entries(btpMats)) {
+              const mat = fx.materialsByName.get(mname);
+              if (!mat || texList.length === 0) continue;
+              const tname = texList[Math.min(ef0, texList.length - 1)];
+              let tex =
+                fxTexturesByName.get(`e${fx.meta.index}_${tname}`) ?? fxTexturesByName.get(tname);
+              if (tex && mat.map !== tex) {
+                if (btaMats[mname]) {
+                  tex = tex.clone();
+                  tex.needsUpdate = true;
+                  allTexturesToDispose.add(tex);
+                }
+                const hint = fx.hintsByName.get(mname);
+                if (hint?.wrapS) tex.wrapS = mapWrapMode(THREE, hint.wrapS);
+                if (hint?.wrapT) tex.wrapT = mapWrapMode(THREE, hint.wrapT);
+                mat.map = tex;
+                mat.needsUpdate = true;
+              }
+            }
+
             for (const [mname, track] of Object.entries(btaMats)) {
               const mat = fx.materialsByName.get(mname);
               const tex = mat?.map;
@@ -1569,22 +1620,6 @@ export class Cutscene3DOverlay {
               tex.rotation = rot;
             }
 
-            const btpMats = fx.meta.btp?.materials ?? {};
-            for (const [mname, texList] of Object.entries(btpMats)) {
-              const mat = fx.materialsByName.get(mname);
-              if (!mat || texList.length === 0) continue;
-              const tname = texList[Math.min(ef0, texList.length - 1)];
-              const tex =
-                fxTexturesByName.get(`e${fx.meta.index}_${tname}`) ?? fxTexturesByName.get(tname);
-              if (tex && mat.map !== tex) {
-                const hint = fx.hintsByName.get(mname);
-                if (hint?.wrapS) tex.wrapS = mapWrapMode(THREE, hint.wrapS);
-                if (hint?.wrapT) tex.wrapT = mapWrapMode(THREE, hint.wrapT);
-                mat.map = tex;
-                mat.needsUpdate = true;
-              }
-            }
-
             if (fx.billboardBones.length > 0 || fx.billboardYBones.length > 0) {
               fx.root.updateMatrixWorld(true);
               for (const bone of fx.billboardBones) {
@@ -1592,6 +1627,7 @@ export class Cutscene3DOverlay {
                 bone.parent.getWorldQuaternion(tmpParentQuat);
                 tmpQuat.copy(tmpParentQuat).invert().multiply(camera.quaternion);
                 bone.quaternion.copy(tmpQuat);
+                bone.updateMatrixWorld(true);
               }
               if (fx.billboardYBones.length > 0) {
                 camera.getWorldPosition(tmpCamPos);
@@ -1604,6 +1640,7 @@ export class Cutscene3DOverlay {
                   bone.parent.getWorldQuaternion(tmpParentQuat);
                   tmpQuat.setFromAxisAngle(tmpYAxis, yaw);
                   bone.quaternion.copy(tmpParentQuat).invert().multiply(tmpQuat);
+                  bone.updateMatrixWorld(true);
                 }
               }
             }

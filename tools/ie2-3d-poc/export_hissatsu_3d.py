@@ -55,10 +55,15 @@ VARIANT_GROUP_SUFFIXES: Dict[int, List[List[int]]] = {
     103210: [[1, 10], [2, 11]],
 }
 
-# Overrides explícitos por romId de command.dat (Darren usa variante 1 azul de Mark)
+# Overrides explícitos por romId de command.dat:
+# - Darren (186/187): variante 1 azul de Mark (103000/103210)
+# - Fuego cruzado (298, animBaseId 100750) y Ventisca de fuego (312, animBaseId 100890):
+#   en act.pkb apuntan a 3D_0990 (100990) y 3D_0980 (100980) respectivamente.
 BASE_ROM_ID_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "187": {"animBaseId": 103000, "effectVariant": 1, "name": "Mano celestial (Bosque)"},
     "186": {"animBaseId": 103210, "effectVariant": 1, "name": "Mano mágica (Bosque)"},
+    "298": {"animBaseId": 100990, "name": "Fuego cruzado (variante ROM 3D_0990)"},
+    "312": {"animBaseId": 100980, "name": "Ventisca de fuego (variante ROM 3D_0980)"},
 }
 
 # Jugadores de los 4 slots por defecto + rivales IA + Gus Martin
@@ -284,15 +289,33 @@ def parse_bta0_bytes(data: bytes) -> Dict[str, Any]:
 
 
 def undo_static_uv_transform(prim: eft.MeshPrimitive) -> None:
-    """Devuelve las UVs de una primitiva a coordenadas raw (sin tex_scale/tex_trans estáticos)
+    """Devuelve las UVs de una primitiva a coordenadas raw (sin tex_scale/tex_rot/tex_trans estáticos)
     cuando BTA0 controla la matriz UV en runtime (en Nitro G3D, SRT0 reemplaza el SRT estático)."""
     sx, sy = prim.material.tex_scale
     tx, ty = prim.material.tex_trans
-    if abs(sx - 1.0) < 1e-5 and abs(sy - 1.0) < 1e-5 and abs(tx) < 1e-5 and abs(ty) < 1e-5:
+    rs, rc = getattr(prim.material, "tex_rot_sc", (0.0, 1.0))
+    has_rot = abs(rs) > 1e-6 or abs(rc - 1.0) > 1e-6
+    if (
+        abs(sx - 1.0) < 1e-5
+        and abs(sy - 1.0) < 1e-5
+        and abs(tx) < 1e-5
+        and abs(ty) < 1e-5
+        and not has_rot
+    ):
         return
     inv_sx = (1.0 / sx) if abs(sx) > 1e-6 else 1.0
     inv_sy = (1.0 / sy) if abs(sy) > 1e-6 else 1.0
-    prim.uvs = [((u - tx) * inv_sx, (v - ty) * inv_sy) for (u, v) in prim.uvs]
+    new_uvs: List[Tuple[float, float]] = []
+    for u, v in prim.uvs:
+        u1 = u - tx
+        v1 = v - ty
+        if has_rot:
+            u2 = u1 * rc + v1 * rs
+            v2 = -u1 * rs + v1 * rc
+        else:
+            u2, v2 = u1, v1
+        new_uvs.append((u2 * inv_sx, v2 * inv_sy))
+    prim.uvs = new_uvs
 
 
 def normalize_character_bone_names(nodes: List[eft.NodeRest]) -> List[eft.NodeRest]:
@@ -670,6 +693,8 @@ def _build_timeline_for_cuts(
     effects_meta: List[Dict[str, Any]],
     actors_spec: List[Dict[str, Any]],
     has_ball: bool,
+    camera_keyframes: Optional[List[Dict[str, Any]]] = None,
+    base_fps: float = 15.0,
 ) -> Tuple[List[Dict[str, Any]], int]:
     timeline: List[Dict[str, Any]] = []
     master_cursor = 0
@@ -685,7 +710,19 @@ def _build_timeline_for_cuts(
 
         cam_start = int(round(c_cut["startFrame"]))
         cam_end = int(round(c_cut["endFrame"]))
+        # Evitar frame 0 degenerado donde eye == lookat == (0,0,0) (ej. 102140 corte 00)
+        if (
+            camera_keyframes
+            and cam_start == 0
+            and cam_end > 0
+            and len(camera_keyframes) > 1
+        ):
+            ck0 = camera_keyframes[0]
+            if math.dist(ck0["eye"], ck0["lookat"]) < 1e-3:
+                cam_start = 1
         dur = max(1, cam_end - cam_start + 1)
+        cut_step = c_cut.get("stepFx32", 0.25) or 0.25
+        cut_fps = round(max(10.0, min(60.0, cut_step * 60.0)), 2)
 
         actor_ranges: Dict[str, List[int]] = {}
         for a in actors_spec:
@@ -723,21 +760,22 @@ def _build_timeline_for_cuts(
             else:
                 eff_ranges.append(None)
 
-        timeline.append(
-            {
-                "index": idx,
-                "cutNum": cut_num,
-                "branch": branch_suf or "main",
-                "masterStart": master_cursor,
-                "masterEnd": master_cursor + dur - 1,
-                "camRange": [cam_start, cam_end],
-                "actorRange": primary_range,
-                "opponentRange": opponent_range,
-                "actorRanges": actor_ranges,
-                "ballRange": [int(round(b_cut["startFrame"])), int(round(b_cut["endFrame"]))] if b_cut else None,
-                "effectRanges": eff_ranges,
-            }
-        )
+        cut_entry: Dict[str, Any] = {
+            "index": idx,
+            "cutNum": cut_num,
+            "branch": branch_suf or "main",
+            "masterStart": master_cursor,
+            "masterEnd": master_cursor + dur - 1,
+            "camRange": [cam_start, cam_end],
+            "actorRange": primary_range,
+            "opponentRange": opponent_range,
+            "actorRanges": actor_ranges,
+            "ballRange": [int(round(b_cut["startFrame"])), int(round(b_cut["endFrame"]))] if b_cut else None,
+            "effectRanges": eff_ranges,
+        }
+        if abs(cut_fps - base_fps) > 0.1:
+            cut_entry["fps"] = cut_fps
+        timeline.append(cut_entry)
         master_cursor += dur
 
     return timeline, master_cursor
@@ -989,13 +1027,13 @@ def export_hissatsu_cutscene(
 
     # 5. Línea de tiempo principal + rama fail de portero (si existe)
     timeline_main, master_main = _build_timeline_for_cuts(
-        cmr_main_cuts, pcm_cuts, bal_cuts, effects_meta, actors_spec, has_ball
+        cmr_main_cuts, pcm_cuts, bal_cuts, effects_meta, actors_spec, has_ball, camera_keyframes, fps
     )
     branches: Dict[str, Any] = {}
     has_keeper_fail = False
     if cmr_fail_cuts:
         timeline_fail, master_fail = _build_timeline_for_cuts(
-            cmr_fail_cuts, pcm_cuts, bal_cuts, effects_meta, actors_spec, has_ball
+            cmr_fail_cuts, pcm_cuts, bal_cuts, effects_meta, actors_spec, has_ball, camera_keyframes, fps
         )
         if timeline_fail:
             branches["fail"] = {

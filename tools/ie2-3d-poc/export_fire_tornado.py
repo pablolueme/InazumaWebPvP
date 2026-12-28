@@ -322,6 +322,7 @@ class MaterialInfo:
     flip_t: bool
     tex_scale: Tuple[float, float] = (1.0, 1.0)
     tex_trans: Tuple[float, float] = (0.0, 0.0)
+    tex_rot_sc: Tuple[float, float] = (0.0, 1.0)  # (sin, cos) fx12
 
 
 @dataclass
@@ -457,11 +458,14 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
         cur_m = mo + 44
         tex_scale = (1.0, 1.0)
         tex_trans = (0.0, 0.0)
+        tex_rot_sc = (0.0, 1.0)
         if not (flag & 0x0002):  # scale present
             ts_s, ts_t = struct.unpack_from("<ii", data, cur_m)
             tex_scale = (ts_s / 4096.0, ts_t / 4096.0)
             cur_m += 8
-        if not (flag & 0x0004):  # rot present
+        if not (flag & 0x0004):  # rot present (sin fx12, cos fx12)
+            r_sin, r_cos = struct.unpack_from("<hh", data, cur_m)
+            tex_rot_sc = (r_sin / 4096.0, r_cos / 4096.0)
             cur_m += 4
         if not (flag & 0x0008):  # trans present
             tt_s, tt_t = struct.unpack_from("<ii", data, cur_m)
@@ -490,6 +494,7 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
                 flip_t=flip_t,
                 tex_scale=tex_scale,
                 tex_trans=tex_trans,
+                tex_rot_sc=tex_rot_sc,
             )
         )
 
@@ -781,8 +786,16 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
                     w = params[0]
                     s_raw = sign_extend(w & 0xFFFF, 16) / 16.0
                     t_raw = sign_extend((w >> 16) & 0xFFFF, 16) / 16.0
-                    u = (s_raw / mat.width) * mat.tex_scale[0] + mat.tex_trans[0]
-                    v = (t_raw / mat.height) * mat.tex_scale[1] + mat.tex_trans[1]
+                    u0 = (s_raw / mat.width) * mat.tex_scale[0]
+                    v0 = (t_raw / mat.height) * mat.tex_scale[1]
+                    rs, rc = mat.tex_rot_sc
+                    if abs(rs) > 1e-6 or abs(rc - 1.0) > 1e-6:
+                        u_rot = u0 * rc - v0 * rs
+                        v_rot = u0 * rs + v0 * rc
+                    else:
+                        u_rot, v_rot = u0, v0
+                    u = u_rot + mat.tex_trans[0]
+                    v = v_rot + mat.tex_trans[1]
                     cur_uv = [u, v]
                 elif cmd == 0x23:  # VTX_16
                     w0, w1 = params[0], params[1]
@@ -893,7 +906,10 @@ def _decode_bca_rot_index(data: bytes, clip_off: int, ofs_rot3: int, ofs_rot5: i
         param, a, b = struct.unpack_from("<Hhh", data, off)
         return pivot_to_rot3(param, a, b)
     else:
-        # ofsRot5 almacena matrices ortonormales comprimidas en 10 bytes (5 x s16)
+        # ofsRot5 almacena matrices ortonormales comprimidas en 10 bytes (5 x s16).
+        # Formato exacto Nitro G3D SDK:
+        #   - bits 15..3 de v0..v4 = m00, m01, m02, m10, m11 en fx12 con signo (13 bits)
+        #   - m12 (13 bits fx12 en bits 15..3): bit 15 = (v4 & 1), bits 14..3 = (v0&7)<<12 | (v1&7)<<9 | (v2&7)<<6 | (v3&7)<<3
         off = clip_off + ofs_rot5 + idx * 10
         v0, v1, v2, v3, v4 = struct.unpack_from("<5h", data, off)
         m00 = (v0 >> 3) / 4096.0
@@ -901,18 +917,49 @@ def _decode_bca_rot_index(data: bytes, clip_off: int, ofs_rot3: int, ofs_rot5: i
         m02 = (v2 >> 3) / 4096.0
         m10 = (v3 >> 3) / 4096.0
         m11 = (v4 >> 3) / 4096.0
-        packed_m12 = (
-            ((v0 & 7) << 12)
+        raw16_m12 = (
+            ((v4 & 1) << 15)
+            | ((v0 & 7) << 12)
             | ((v1 & 7) << 9)
             | ((v2 & 7) << 6)
             | ((v3 & 7) << 3)
-            | (v4 & 7)
         )
-        m12 = (sign_extend(packed_m12, 15) >> 3) / 4096.0
+        m12 = (sign_extend(raw16_m12, 16) >> 3) / 4096.0
         row0 = np.array([m00, m01, m02], dtype=np.float64)
         row1 = np.array([m10, m11, m12], dtype=np.float64)
         row2 = np.cross(row0, row1)
         return np.vstack([row0, row1, row2])
+
+
+def _quat_slerp_to_rot3_ds(r0: np.ndarray, r1: np.ndarray, t: float) -> np.ndarray:
+    """Interpola dos matrices 3x3 DS mediante SLERP de cuaterniones (sin singularidad en 180°)."""
+    q0 = np.array(rot3_ds_to_gltf_quat(r0), dtype=np.float64)
+    q1 = np.array(rot3_ds_to_gltf_quat(r1), dtype=np.float64)
+    dot = float(np.dot(q0, q1))
+    if dot < 0.0:
+        q1 = -q1
+        dot = -dot
+    if dot > 0.9995:
+        q = (1.0 - t) * q0 + t * q1
+        q /= np.linalg.norm(q) or 1.0
+    else:
+        theta = math.acos(max(-1.0, min(1.0, dot)))
+        sin_t = math.sin(theta)
+        w0 = math.sin((1.0 - t) * theta) / sin_t
+        w1 = math.sin(t * theta) / sin_t
+        q = w0 * q0 + w1 * q1
+        q /= np.linalg.norm(q) or 1.0
+    x, y, z, w = q
+    # R_col from unit quaternion, then transpose back to DS row-major R_ds = R_col.T
+    r_col = np.array(
+        [
+            [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)],
+            [2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)],
+            [2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)],
+        ],
+        dtype=np.float64,
+    )
+    return r_col.T
 
 
 def _sample_bca_rot_track(
@@ -952,14 +999,7 @@ def _sample_bca_rot_track(
             else:
                 r1 = read_rot(q + 1)
                 t = rem / float(step)
-                # Interpolación lineal + re-ortonormalización SVD (suave para steps de 2-4 frames)
-                rm = (1.0 - t) * r0 + t * r1
-                u, _, vt = np.linalg.svd(rm)
-                rm = u @ vt
-                if np.linalg.det(rm) < 0:
-                    u[:, -1] *= -1
-                    rm = u @ vt
-                out.append(rm)
+                out.append(_quat_slerp_to_rot3_ds(r0, r1, t))
     return out
 
 
@@ -1119,13 +1159,36 @@ def parse_bma0(path: Path) -> Dict[str, Any]:
                 r, g, b = bgr555_to_rgb(val_or_ofs & 0x7FFF)
                 return [[round(r / 255.0, 4), round(g / 255.0, 4), round(b / 255.0, 4)]]
             step = 1 << ((info >> 14) & 3)
+            last_i = info & 0x1FFF
             base = c + val_or_ofs
+
+            def read_rgb(idx: int) -> Tuple[float, float, float]:
+                off = base + idx * 2
+                if off + 2 > len(data):
+                    off = max(base, len(data) - 2)
+                c16 = struct.unpack_from("<H", data, off)[0]
+                r, g, b = bgr555_to_rgb(c16 & 0x7FFF)
+                return (r / 255.0, g / 255.0, b / 255.0)
+
             res: List[List[float]] = []
             for f in range(num_frames):
-                idx = min(f // step, num_frames - 1)
-                c16 = struct.unpack_from("<H", data, base + idx * 2)[0]
-                r, g, b = bgr555_to_rgb(c16 & 0x7FFF)
-                res.append([round(r / 255.0, 4), round(g / 255.0, 4), round(b / 255.0, 4)])
+                if step == 1:
+                    r, g, b = read_rgb(f)
+                elif f >= last_i:
+                    r, g, b = read_rgb((last_i // step) + (f - last_i))
+                else:
+                    q = f // step
+                    rem = f % step
+                    c0 = read_rgb(q)
+                    if rem == 0:
+                        r, g, b = c0
+                    else:
+                        c1 = read_rgb(q + 1)
+                        t = rem / float(step)
+                        r = c0[0] + (c1[0] - c0[0]) * t
+                        g = c0[1] + (c1[1] - c0[1]) * t
+                        b = c0[2] + (c1[2] - c0[2]) * t
+                res.append([round(r, 4), round(g, 4), round(b, 4)])
             return res
 
         def decode_alpha_track(val_or_ofs: int, info: int) -> List[float]:
@@ -1136,11 +1199,29 @@ def parse_bma0(path: Path) -> Dict[str, Any]:
             step = 1 << ((info >> 14) & 3)
             last_i = info & 0x1FFF
             base = c + val_or_ofs
+
+            def read_a(idx: int) -> float:
+                off = base + idx
+                if off >= len(data):
+                    off = max(base, len(data) - 1)
+                return (data[off] & 0x1F) / 31.0
+
             res: List[float] = []
             for f in range(num_frames):
-                idx = (last_i // step + (f - last_i)) if (step > 1 and f >= last_i) else (f // step)
-                a5 = data[base + idx] & 0x1F
-                res.append(round(a5 / 31.0, 4))
+                if step == 1:
+                    a = read_a(f)
+                elif f >= last_i:
+                    a = read_a((last_i // step) + (f - last_i))
+                else:
+                    q = f // step
+                    rem = f % step
+                    a0 = read_a(q)
+                    if rem == 0:
+                        a = a0
+                    else:
+                        a1 = read_a(q + 1)
+                        a = a0 + (a1 - a0) * (rem / float(step))
+                res.append(round(a, 4))
             return res
 
         diff = decode_color_track(*pairs[0])
