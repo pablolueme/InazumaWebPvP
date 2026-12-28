@@ -1,67 +1,154 @@
 import './style.css';
 import Phaser from 'phaser';
-import { loadRomDatabase, loadRomSpriteManifest } from './data/romDatabase';
+import { defaultAccountStore } from './core/accountStore';
+import { defaultHissatsuProgress } from './core/hissatsuProgress';
+import { HALF_DURATION_SECONDS } from './core/matchTypes';
+import {
+  createCustomPvpMatch,
+  loadRomDatabase,
+  loadRomSpriteManifest,
+} from './data/romDatabase';
+import type { RomDatabase } from './data/romDatabase';
 import { MatchScene } from './scenes/MatchScene';
+import { AppShell } from './ui/AppShell';
 import { DuelOverlay } from './ui/DuelOverlay';
 import { TopScreenHud } from './ui/TopScreenHud';
 
+const menuRootEl = document.getElementById('app-menu-root');
+const matchRootEl = document.getElementById('app-match-root');
 const topScreenEl = document.getElementById('ds-top-screen');
-if (!topScreenEl) {
-  throw new Error('No se encontró el contenedor #ds-top-screen.');
-}
-
 const duelOverlayEl = document.getElementById('ds-duel-overlay');
-if (!duelOverlayEl) {
-  throw new Error('No se encontró el contenedor #ds-duel-overlay.');
+
+if (!menuRootEl || !matchRootEl || !topScreenEl || !duelOverlayEl) {
+  throw new Error('Faltan contenedores raíz del DOM para el menú o el partido.');
 }
 
 // Precargar la base de datos y el manifiesto de sprites en paralelo al arranque de Phaser
 const romDbPromise = loadRomDatabase();
 const spriteManifestPromise = loadRomSpriteManifest();
+let loadedRomDb: RomDatabase | null = null;
 
 const topHud = new TopScreenHud(topScreenEl, {
   homeName: 'RAIMON',
   awayName: 'SELECCIÓN',
   homeScore: 0,
   awayScore: 0,
-  remainingSeconds: 30 * 60,
+  remainingSeconds: HALF_DURATION_SECONDS,
+  half: 1,
   statusText: 'Cargando base de datos real de Inazuma Eleven 2...',
   presetId: 'balanced',
+  tactic: 'balanced',
 });
 
 const duelOverlay = new DuelOverlay(duelOverlayEl);
+const bottomScreenEl = document.getElementById('ds-bottom-screen');
 
-const config: Phaser.Types.Core.GameConfig = {
-  type: Phaser.AUTO,
-  parent: 'ds-bottom-screen',
-  width: '100%',
-  height: '100%',
-  backgroundColor: '#1b4d24',
-  pixelArt: true,
-  roundPixels: true,
-  render: {
-    pixelArt: true,
-    antialias: false,
-    roundPixels: true,
-  },
-  scale: {
-    mode: Phaser.Scale.RESIZE,
-    autoCenter: Phaser.Scale.CENTER_BOTH,
-  },
-  scene: [MatchScene],
-};
-
-const game = new Phaser.Game(config);
-game.registry.set('topHud', topHud);
-game.registry.set('duelOverlay', duelOverlay);
-game.registry.set('romDbPromise', romDbPromise);
-game.registry.set('spriteManifestPromise', spriteManifestPromise);
+let game: Phaser.Game | null = null;
 
 if (import.meta.env.DEV) {
-  (window as unknown as Record<string, unknown>).__ie2Game = game;
+  (window as unknown as Record<string, unknown>).__ie2AccountStore = defaultAccountStore;
 }
 
-const bottomScreenEl = document.getElementById('ds-bottom-screen');
+const syncCanvasSize = (): void => {
+  if (!game || !bottomScreenEl || matchRootEl.hidden) {
+    return;
+  }
+  const nextWidth = Math.floor(bottomScreenEl.clientWidth);
+  const nextHeight = Math.floor(bottomScreenEl.clientHeight);
+  if (
+    nextWidth > 0 &&
+    nextHeight > 0 &&
+    (nextWidth !== game.scale.width || nextHeight !== game.scale.height)
+  ) {
+    game.scale.resize(nextWidth, nextHeight);
+  }
+};
+
+const ensurePhaserGame = (): Phaser.Game => {
+  if (game) {
+    return game;
+  }
+
+  const initialWidth = Math.max(640, Math.floor(bottomScreenEl?.clientWidth ?? 0));
+  const initialHeight = Math.max(480, Math.floor(bottomScreenEl?.clientHeight ?? 0));
+
+  const config: Phaser.Types.Core.GameConfig = {
+    type: Phaser.AUTO,
+    parent: 'ds-bottom-screen',
+    width: initialWidth,
+    height: initialHeight,
+    backgroundColor: '#1b4d24',
+    pixelArt: true,
+    roundPixels: true,
+    render: {
+      pixelArt: true,
+      antialias: false,
+      roundPixels: true,
+    },
+    scale: {
+      mode: Phaser.Scale.RESIZE,
+      autoCenter: Phaser.Scale.CENTER_BOTH,
+    },
+    scene: [MatchScene],
+  };
+
+  game = new Phaser.Game(config);
+  game.registry.set('topHud', topHud);
+  game.registry.set('duelOverlay', duelOverlay);
+  game.registry.set('romDbPromise', romDbPromise);
+  game.registry.set('spriteManifestPromise', spriteManifestPromise);
+
+  if (import.meta.env.DEV) {
+    (window as unknown as Record<string, unknown>).__ie2Game = game;
+  }
+
+  return game;
+};
+
+const appShell = new AppShell(menuRootEl, defaultAccountStore, ({ squadIndex, rivalPresetId }) => {
+  const account = defaultAccountStore.getActiveAccount();
+  const squad = account?.squads[squadIndex];
+  if (!account || !squad) {
+    return;
+  }
+
+  const setup = createCustomPvpMatch(loadedRomDb, squad, rivalPresetId, {
+    playerProgressManager: defaultHissatsuProgress,
+    trainingByRomId: defaultAccountStore.getTrainingMap(),
+  });
+
+  appShell.hide();
+  matchRootEl.hidden = false;
+
+  const activeGame = ensurePhaserGame();
+  const callbacks = {
+    onMatchFinished: (homeScore: number, awayScore: number) =>
+      defaultAccountStore.recordMatchOutcome(homeScore, awayScore),
+    onReturnToMenu: () => {
+      const activeScene = activeGame.scene.getScene('MatchScene') as MatchScene | undefined;
+      activeScene?.pauseForMenu();
+      matchRootEl.hidden = true;
+      appShell.show('play');
+    },
+  };
+
+  window.requestAnimationFrame(() => {
+    syncCanvasSize();
+  });
+
+  const scene = activeGame.scene.getScene('MatchScene') as MatchScene | undefined;
+  if (scene && scene.scene.isActive()) {
+    scene.launchMatch(setup, callbacks);
+  } else {
+    activeGame.registry.set('pendingLaunch', { setup, callbacks });
+  }
+});
+
+void Promise.all([romDbPromise, spriteManifestPromise]).then(([db, manifest]) => {
+  loadedRomDb = db;
+  appShell.setRomAssets(db, manifest);
+});
+
 if (bottomScreenEl) {
   // Evitar menú contextual del navegador para usar clic derecho + arrastrar como cámara libre
   bottomScreenEl.addEventListener('contextmenu', (event) => {
@@ -69,20 +156,8 @@ if (bottomScreenEl) {
   });
 
   if (typeof ResizeObserver !== 'undefined') {
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) {
-        return;
-      }
-      const nextWidth = Math.floor(entry.contentRect.width);
-      const nextHeight = Math.floor(entry.contentRect.height);
-      if (
-        nextWidth > 0 &&
-        nextHeight > 0 &&
-        (nextWidth !== game.scale.width || nextHeight !== game.scale.height)
-      ) {
-        game.scale.resize(nextWidth, nextHeight);
-      }
+    const observer = new ResizeObserver(() => {
+      syncCanvasSize();
     });
     observer.observe(bottomScreenEl);
   }

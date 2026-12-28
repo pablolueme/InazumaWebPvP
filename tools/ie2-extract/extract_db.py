@@ -165,8 +165,11 @@ def extract_hissatsu(rom_dir: Path) -> Tuple[Dict[str, Any], Dict[int, Dict[str,
         element_id = rec[8]
         element = ELEMENT_MAP.get(element_id)
         partners = rec[10]
-        sub_type = rec[14]      # en PARADA: 0 = atajo, 1 = despeje
-        special_flag = rec[15]  # 0x02 = bloqueo de tiro, 0x04 = tiro largo / cadena
+        sub_type = rec[14]      # en PARADA: 0 = atajo, 1 = despeje, 2 = despeje especial
+        special_flag = rec[15]  # 0x01 = tiro lejano (L en TIRO), 0x02 = bloqueo de tiro (B en BLOQUEO), 0x04 = contra/remate en TIRO
+        is_long_shot = (cmd_type == 7) and bool(special_flag & 0x01)
+        is_shot_block = (cmd_type == 6) and bool(special_flag & 0x02)
+        special_tag = "L" if is_long_shot else ("B" if is_shot_block else None)
         evo_group_id = rec[16]
         evo_curve = evolution_curves.get(str(evo_group_id))
 
@@ -191,6 +194,9 @@ def extract_hissatsu(rom_dir: Path) -> Tuple[Dict[str, Any], Dict[int, Dict[str,
             "partners": partners,
             "subType": sub_type,
             "specialFlag": special_flag,
+            "isLongShot": is_long_shot,
+            "isShotBlock": is_shot_block,
+            "specialTag": special_tag,
             "evolutionGroupId": evo_group_id if evo_curve else None,
             "evolutionFamily": evo_curve["family"] if evo_curve else None,
             "maxEvolutionStage": evo_curve["maxStage"] if evo_curve else 1,

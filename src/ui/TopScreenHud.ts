@@ -1,6 +1,7 @@
 import type { Element, PlayerProfile } from '../core/duelEngine';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import { formatMatchClock } from '../core/matchTypes';
+import type { MatchHalf, TeamTactic } from '../core/matchTypes';
 import type { PvpPresetId } from '../data/romDatabase';
 
 export interface TopScreenHudState {
@@ -9,8 +10,10 @@ export interface TopScreenHudState {
   homeScore: number;
   awayScore: number;
   remainingSeconds: number;
+  half?: MatchHalf;
   statusText: string;
   presetId?: PvpPresetId;
+  tactic?: TeamTactic;
 }
 
 const ELEMENT_META: Record<Element, { label: string; cssClass: string }> = {
@@ -69,6 +72,7 @@ export class TopScreenHud {
   private readonly awayNameEl: HTMLElement;
   private readonly homeScoreEl: HTMLElement;
   private readonly awayScoreEl: HTMLElement;
+  private readonly halfLabelEl: HTMLElement;
   private readonly timerEl: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly homeDuelCardEl: HTMLElement;
@@ -77,15 +81,25 @@ export class TopScreenHud {
   private readonly presetBadgeEl: HTMLElement;
   private readonly presetInfoEl: HTMLElement;
   private readonly presetButtons: HTMLButtonElement[];
+  private readonly tacticButtons: HTMLButtonElement[];
   private readonly evoToastEl: HTMLElement;
-  private readonly freeCamBadgeEl: HTMLElement;
+  private readonly camModeEl: HTMLElement;
+  private readonly centerCamBtn: HTMLButtonElement;
+  private readonly longShotBtn: HTMLButtonElement;
+  private readonly benchBtn: HTMLButtonElement;
 
   private presetChangeHandler: ((presetId: PvpPresetId) => void) | null = null;
+  private tacticChangeHandler: ((tactic: TeamTactic) => void) | null = null;
+  private centerCamHandler: (() => void) | null = null;
+  private longShotHandler: (() => void) | null = null;
+  private benchOpenHandler: (() => void) | null = null;
   private evoToastTimer: number | null = null;
 
   constructor(container: HTMLElement, initialState: TopScreenHudState) {
     this.rootEl = container;
     const initialPreset: PvpPresetId = initialState.presetId ?? 'balanced';
+    const initialTactic: TeamTactic = initialState.tactic ?? 'balanced';
+    const initialHalf: MatchHalf = initialState.half ?? 1;
 
     container.innerHTML = `
       <div class="hud-top-bar">
@@ -96,7 +110,7 @@ export class TopScreenHud {
         </div>
 
         <div class="hud-clock">
-          <span class="hud-clock-label">TIME LIMIT</span>
+          <span class="hud-clock-label" data-role="half-label">${initialHalf}ª PARTE</span>
           <span class="hud-clock-value" data-role="timer">${formatMatchClock(initialState.remainingSeconds)}</span>
         </div>
 
@@ -110,27 +124,85 @@ export class TopScreenHud {
       <div class="hud-control-row">
         <div class="hud-selected-player" data-role="selected-player"></div>
 
-        <div class="hud-preset-controls">
-          <span class="hud-freecam-pill" data-role="freecam-badge" hidden>🎥 Cámara libre · ESPACIO</span>
-          <div class="hud-preset-meta">
-            <span class="hud-rom-badge" data-role="rom-badge">CARGANDO</span>
-            <span class="hud-preset-subtitle" data-role="preset-info">Cargando base de datos IE2...</span>
+        <div class="hud-tactical-tools">
+          <button
+            type="button"
+            class="hud-action-btn hud-action-btn--longshot"
+            data-role="longshot-btn"
+            hidden
+          >
+            🔥 TIRAR (L)
+          </button>
+
+          <div class="hud-tactic-group" role="group" aria-label="Táctica rápida de equipo">
+            <button
+              type="button"
+              class="hud-tactic-btn ${initialTactic === 'offensive' ? 'is-active' : ''}"
+              data-tactic="offensive"
+              title="Sube la línea de todo el equipo"
+            >
+              Ofensiva
+            </button>
+            <button
+              type="button"
+              class="hud-tactic-btn ${initialTactic === 'balanced' ? 'is-active' : ''}"
+              data-tactic="balanced"
+              title="Basculación estándar en bloque"
+            >
+              Equilibrada
+            </button>
+            <button
+              type="button"
+              class="hud-tactic-btn ${initialTactic === 'defensive' ? 'is-active' : ''}"
+              data-tactic="defensive"
+              title="Repliega la línea defensiva"
+            >
+              Defensiva
+            </button>
           </div>
-          <div class="hud-preset-switcher" role="group" aria-label="Selector de preset PvP">
+
+          <div class="hud-cam-group">
+            <span class="hud-cam-mode" data-role="cam-mode">Siguiendo</span>
             <button
               type="button"
-              class="hud-preset-btn ${initialPreset === 'balanced' ? 'is-active' : ''}"
-              data-preset-id="balanced"
+              class="hud-action-btn hud-action-btn--cam"
+              data-role="center-cam-btn"
+              title="Centrar cámara en el balón (Espacio)"
             >
-              Equilibrado
+              🎯 Centrar cámara
             </button>
-            <button
-              type="button"
-              class="hud-preset-btn ${initialPreset === 'top' ? 'is-active' : ''}"
-              data-preset-id="top"
-            >
-              Top / Roto
-            </button>
+          </div>
+
+          <button
+            type="button"
+            class="hud-action-btn hud-action-btn--bench"
+            data-role="bench-btn"
+            title="Abrir banquillo y hacer cambios"
+          >
+            🔄 Cambios
+          </button>
+
+          <div class="hud-preset-controls">
+            <div class="hud-preset-meta">
+              <span class="hud-rom-badge" data-role="rom-badge">CARGANDO</span>
+              <span class="hud-preset-subtitle" data-role="preset-info">Cargando base de datos IE2...</span>
+            </div>
+            <div class="hud-preset-switcher" role="group" aria-label="Selector de preset PvP">
+              <button
+                type="button"
+                class="hud-preset-btn ${initialPreset === 'balanced' ? 'is-active' : ''}"
+                data-preset-id="balanced"
+              >
+                Equilibrado
+              </button>
+              <button
+                type="button"
+                class="hud-preset-btn ${initialPreset === 'top' ? 'is-active' : ''}"
+                data-preset-id="top"
+              >
+                Top / Roto
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -155,6 +227,7 @@ export class TopScreenHud {
     this.awayNameEl = this.requireElement(container, '[data-role="away-name"]');
     this.homeScoreEl = this.requireElement(container, '[data-role="home-score"]');
     this.awayScoreEl = this.requireElement(container, '[data-role="away-score"]');
+    this.halfLabelEl = this.requireElement(container, '[data-role="half-label"]');
     this.timerEl = this.requireElement(container, '[data-role="timer"]');
     this.statusEl = this.requireElement(container, '[data-role="status-text"]');
     this.homeDuelCardEl = this.requireElement(container, '[data-role="duel-home"]');
@@ -163,29 +236,96 @@ export class TopScreenHud {
     this.presetBadgeEl = this.requireElement(container, '[data-role="rom-badge"]');
     this.presetInfoEl = this.requireElement(container, '[data-role="preset-info"]');
     this.evoToastEl = this.requireElement(container, '[data-role="evo-toast"]');
-    this.freeCamBadgeEl = this.requireElement(container, '[data-role="freecam-badge"]');
+    this.camModeEl = this.requireElement(container, '[data-role="cam-mode"]');
+    this.centerCamBtn = this.requireElement(
+      container,
+      '[data-role="center-cam-btn"]',
+    ) as HTMLButtonElement;
+    this.longShotBtn = this.requireElement(
+      container,
+      '[data-role="longshot-btn"]',
+    ) as HTMLButtonElement;
+    this.benchBtn = this.requireElement(container, '[data-role="bench-btn"]') as HTMLButtonElement;
+
     this.presetButtons = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[data-preset-id]'),
     );
+    this.tacticButtons = Array.from(container.querySelectorAll<HTMLButtonElement>('[data-tactic]'));
 
     for (const btn of this.presetButtons) {
       btn.addEventListener('click', () => {
         const presetId = btn.dataset.presetId as PvpPresetId | undefined;
-        if (!presetId) {
-          return;
+        if (presetId) {
+          this.presetChangeHandler?.(presetId);
         }
-        this.presetChangeHandler?.(presetId);
       });
     }
+
+    for (const btn of this.tacticButtons) {
+      btn.addEventListener('click', () => {
+        const tactic = btn.dataset.tactic as TeamTactic | undefined;
+        if (tactic) {
+          this.setTactic(tactic);
+          this.tacticChangeHandler?.(tactic);
+        }
+      });
+    }
+
+    this.centerCamBtn.addEventListener('click', () => {
+      this.centerCamHandler?.();
+    });
+
+    this.longShotBtn.addEventListener('click', () => {
+      this.longShotHandler?.();
+    });
+
+    this.benchBtn.addEventListener('click', () => {
+      this.benchOpenHandler?.();
+    });
   }
 
   public onPresetChange(handler: (presetId: PvpPresetId) => void): void {
     this.presetChangeHandler = handler;
   }
 
+  public onTacticChange(handler: (tactic: TeamTactic) => void): void {
+    this.tacticChangeHandler = handler;
+  }
+
+  public onCenterCamera(handler: () => void): void {
+    this.centerCamHandler = handler;
+  }
+
+  public onLongShotClick(handler: () => void): void {
+    this.longShotHandler = handler;
+  }
+
+  public onBenchClick(handler: () => void): void {
+    this.benchOpenHandler = handler;
+  }
+
   public setTeamNames(homeName: string, awayName: string): void {
     this.homeNameEl.textContent = homeName;
     this.awayNameEl.textContent = awayName;
+  }
+
+  public setHalf(half: MatchHalf): void {
+    this.halfLabelEl.textContent = `${half}ª PARTE`;
+  }
+
+  public setTactic(tactic: TeamTactic): void {
+    for (const btn of this.tacticButtons) {
+      btn.classList.toggle('is-active', btn.dataset.tactic === tactic);
+    }
+  }
+
+  public setLongShotButton(available: boolean, techName?: string): void {
+    this.longShotBtn.hidden = !available;
+    if (available) {
+      this.longShotBtn.textContent = techName
+        ? `🔥 TIRAR LEJANO [L] · ${techName}`
+        : '🔥 TIRAR LEJANO [L]';
+    }
   }
 
   public setPresetState(presetId: PvpPresetId, infoText: string, usedRomData: boolean): void {
@@ -208,21 +348,25 @@ export class TopScreenHud {
     const elementMeta = ELEMENT_META[profile.element];
     const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
     const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
+    const isTired = pePct < 45;
+    const hasLongShot = profile.hissatsu.some((h) => h.type === 'TIRO' && Boolean(h.isLongShot));
 
     this.selectedStripEl.innerHTML = `
       ${renderPixelPortraitHtml(profile, 48, 'hud-selected-portrait')}
       <div class="hud-selected-body">
         <div class="hud-selected-head">
-          <span class="hud-selected-name">${escapeHtml(profile.name)}</span>
+          <span class="hud-selected-name">${escapeHtml(profile.shortName)}</span>
           <span class="hud-level-pill">Nv.${stats.level}</span>
           <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
           <span class="hud-role-tag">${profile.role}</span>
+          ${hasLongShot ? '<span class="tech-flag-badge tech-flag-badge--long" title="Tiene Tiro Lejano [L]">L</span>' : ''}
+          ${isTired ? '<span class="hud-tired-pill">Cansado</span>' : ''}
         </div>
         <div class="hud-selected-bars">
           <span class="hud-mini-bar">
             <span class="hud-bar-label hud-bar-label--pe">PE</span>
             <span class="hud-bar-track hud-bar-track--mini">
-              <span class="hud-bar-fill hud-bar-fill--pe" style="width:${pePct}%"></span>
+              <span class="hud-bar-fill ${isTired ? 'hud-bar-fill--tired' : 'hud-bar-fill--pe'}" style="width:${pePct}%"></span>
             </span>
             <span class="hud-bar-num">${stats.pe}/${stats.maxPe}</span>
           </span>
@@ -265,7 +409,9 @@ export class TopScreenHud {
   }
 
   public setFreeCameraActive(active: boolean): void {
-    this.freeCamBadgeEl.hidden = !active;
+    this.camModeEl.textContent = active ? 'Libre' : 'Siguiendo';
+    this.camModeEl.classList.toggle('is-free', active);
+    this.centerCamBtn.classList.toggle('is-highlight', active);
   }
 
   public setScore(home: number, away: number): void {

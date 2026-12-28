@@ -54,6 +54,9 @@ export interface Hissatsu {
   readonly usesCount?: number;
   readonly nextStageUses?: number | null;
   readonly nextStageLabel?: string | null;
+  readonly isLongShot?: boolean;
+  readonly isShotBlock?: boolean;
+  readonly specialTag?: 'L' | 'B' | null;
   readonly ptCost: number;
 }
 
@@ -83,10 +86,13 @@ export type DuelResolutionReason =
   | 'HISSATSU_CLASH'
   | 'UNANSWERED_HISSATSU';
 
+export type ElementAdvantage = 'advantage' | 'disadvantage' | 'neutral';
+
 export interface DuelBreakdownSide {
   readonly keyStatTag: string;
   readonly detailText: string;
   readonly elementMult: number;
+  readonly hasAffinity: boolean;
   readonly pePercent: number;
 }
 
@@ -126,24 +132,68 @@ export interface ShotDuelResult {
   readonly summaryText: string;
 }
 
+export interface ShotBlockResult {
+  readonly blockedCompletely: boolean;
+  readonly blockerChoice: ShotChoice;
+  readonly blockPower: number;
+  readonly powerReduction: number;
+  readonly incomingPower: number;
+  readonly remainingPower: number;
+  readonly blockerPeCost: number;
+  readonly blockerPtCost: number;
+  readonly elementMult: number;
+  readonly hasAffinity: boolean;
+  readonly summaryText: string;
+}
+
+export interface ShotDuelOptions {
+  readonly powerReduction?: number;
+  readonly blockerShortName?: string;
+  readonly isLongShot?: boolean;
+}
+
+// Ciclo elemental oficial de Inazuma Eleven 2: AIRE > MONTANA > FUEGO > BOSQUE > AIRE
 const ELEMENT_STRENGTH: Record<Element, Element> = {
-  AIRE: 'BOSQUE',
-  BOSQUE: 'FUEGO',
-  FUEGO: 'MONTANA',
-  MONTANA: 'AIRE',
+  AIRE: 'MONTANA',
+  MONTANA: 'FUEGO',
+  FUEGO: 'BOSQUE',
+  BOSQUE: 'AIRE',
 };
 
+const AFFINITY_STAB_MULTIPLIER = 1.1;
 const NORMAL_DUEL_PE_COST = 6;
 const HISSATSU_DUEL_PE_COST = 10;
 
-export function getElementMultiplier(actorElement: Element, opponentElement: Element): number {
+export function getElementAdvantage(
+  actorElement: Element,
+  opponentElement: Element,
+): ElementAdvantage {
   if (ELEMENT_STRENGTH[actorElement] === opponentElement) {
-    return 1.2;
+    return 'advantage';
   }
   if (ELEMENT_STRENGTH[opponentElement] === actorElement) {
+    return 'disadvantage';
+  }
+  return 'neutral';
+}
+
+export function getElementMultiplier(actorElement: Element, opponentElement: Element): number {
+  const adv = getElementAdvantage(actorElement, opponentElement);
+  if (adv === 'advantage') {
+    return 1.2;
+  }
+  if (adv === 'disadvantage') {
     return 0.8;
   }
   return 1.0;
+}
+
+export function hasElementAffinity(player: PlayerProfile, hissatsu?: Hissatsu): boolean {
+  return Boolean(hissatsu && player.element === hissatsu.element);
+}
+
+export function getAffinityMultiplier(player: PlayerProfile, hissatsu?: Hissatsu): number {
+  return hasElementAffinity(player, hissatsu) ? AFFINITY_STAB_MULTIPLIER : 1.0;
 }
 
 export function getLevelMultiplier(level: number): number {
@@ -182,6 +232,24 @@ export function getAffordableHissatsu(profile: PlayerProfile, type: HissatsuType
   );
 }
 
+export function getAffordableLongShots(profile: PlayerProfile): Hissatsu[] {
+  return profile.hissatsu.filter(
+    (tech) => tech.type === 'TIRO' && Boolean(tech.isLongShot) && profile.stats.pt >= tech.ptCost,
+  );
+}
+
+export function getAffordableShotBlockHissatsu(profile: PlayerProfile): Hissatsu[] {
+  // Estricto: SOLO supertécnicas de BLOQUEO que tengan explícitamente el flag `isShotBlock` (insignia B)
+  return profile.hissatsu
+    .filter(
+      (tech) =>
+        tech.type === 'BLOQUEO' &&
+        Boolean(tech.isShotBlock) &&
+        profile.stats.pt >= tech.ptCost,
+    )
+    .sort((a, b) => getEffectiveHissatsuPower(b) - getEffectiveHissatsuPower(a));
+}
+
 export function calculateDribblePower(
   attacker: PlayerProfile,
   defenderElement: Element,
@@ -203,6 +271,7 @@ export function calculateDribblePower(
     base *
     getLevelMultiplier(stats.level) *
     getElementMultiplier(activeElement, defenderElement) *
+    getAffinityMultiplier(attacker, hissatsu) *
     getPeFactor(stats.pe, stats.maxPe);
 
   return Math.round(finalPower);
@@ -229,6 +298,7 @@ export function calculateBlockPower(
     base *
     getLevelMultiplier(stats.level) *
     getElementMultiplier(activeElement, attackerElement) *
+    getAffinityMultiplier(defender, hissatsu) *
     getPeFactor(stats.pe, stats.maxPe);
 
   return Math.round(finalPower);
@@ -252,14 +322,21 @@ export function calculateShotPower(
     : 0.8 * stats.tiro + 0.1 * stats.control + 0.1 * stats.valor + rng() * 35;
 
   const activeElement = hissatsu ? hissatsu.element : shooter.element;
-  // Penalización suave si el tiro se lanza desde muy lejos de la portería (campo compacto 1500x2100)
-  const distanceFactor = clamp(1 - Math.max(0, distanceToGoal - 320) / 2400, 0.65, 1);
+  // Los tiros lejanos (L) sufren mucha menos pérdida por distancia
+  const minDistFactor = hissatsu?.isLongShot ? 0.88 : 0.65;
+  const distDecayDivisor = hissatsu?.isLongShot ? 4800 : 2400;
+  const distanceFactor = clamp(
+    1 - Math.max(0, distanceToGoal - 320) / distDecayDivisor,
+    minDistFactor,
+    1,
+  );
 
   const finalPower =
     base *
     distanceFactor *
     getLevelMultiplier(stats.level) *
     getElementMultiplier(activeElement, keeperElement) *
+    getAffinityMultiplier(shooter, hissatsu) *
     getPeFactor(stats.pe, stats.maxPe);
 
   return Math.round(finalPower);
@@ -286,9 +363,77 @@ export function calculateCatchPower(
     base *
     getLevelMultiplier(stats.level) *
     getElementMultiplier(activeElement, shotElement) *
+    getAffinityMultiplier(keeper, hissatsu) *
     getPeFactor(stats.pe, stats.maxPe);
 
   return Math.round(finalPower);
+}
+
+export function chooseAiShotBlockAction(
+  blocker: PlayerProfile,
+  shooterUsedHissatsu: boolean,
+  rng: () => number = Math.random,
+): ShotChoice {
+  const available = getAffordableShotBlockHissatsu(blocker);
+  if (available.length === 0) {
+    return { isHissatsu: false };
+  }
+  const chance = shooterUsedHissatsu ? 0.82 : 0.55;
+  if (rng() < chance) {
+    return { isHissatsu: true, hissatsu: available[0] };
+  }
+  return { isHissatsu: false };
+}
+
+export function resolveShotBlock(
+  blocker: PlayerProfile,
+  shotElement: Element,
+  incomingPower: number,
+  blockerChoice: ShotChoice,
+  rng: () => number = Math.random,
+): ShotBlockResult {
+  const tech =
+    blockerChoice.isHissatsu && blockerChoice.hissatsu?.isShotBlock
+      ? blockerChoice.hissatsu
+      : undefined;
+  const activeElement = tech ? tech.element : blocker.element;
+  const elementMult = getElementMultiplier(activeElement, shotElement);
+  const affinity = hasElementAffinity(blocker, tech);
+
+  const rawBlock = calculateBlockPower(blocker, shotElement, tech, rng);
+  // Técnica con insignia B: reducción fuerte; Bloqueo con el cuerpo: reducción mínima (~5%)
+  const powerReduction = tech
+    ? Math.max(12, Math.round(rawBlock * 0.85))
+    : Math.max(4, Math.min(18, Math.round(incomingPower * 0.05)));
+  const remainingPower = Math.max(0, incomingPower - powerReduction);
+  const blockedCompletely = Boolean(tech) && remainingPower === 0;
+
+  const moveLabel = tech ? `${getHissatsuDisplayName(tech)} [B]` : 'Bloqueo con el cuerpo';
+  const summaryText = blockedCompletely
+    ? `¡${blocker.shortName} bloquea totalmente el tiro con ${moveLabel}!`
+    : `${blocker.shortName} (${moveLabel}) reduce el disparo en -${powerReduction} (resta ${remainingPower}).`;
+
+  return {
+    blockedCompletely,
+    blockerChoice: tech ? { isHissatsu: true, hissatsu: tech } : { isHissatsu: false },
+    blockPower: rawBlock,
+    powerReduction,
+    incomingPower,
+    remainingPower,
+    blockerPeCost: tech ? HISSATSU_DUEL_PE_COST : NORMAL_DUEL_PE_COST,
+    blockerPtCost: tech ? tech.ptCost : 0,
+    elementMult,
+    hasAffinity: affinity,
+    summaryText,
+  };
+}
+
+export function applyShotBlockResourceCosts(
+  blocker: PlayerProfile,
+  result: ShotBlockResult,
+): void {
+  blocker.stats.pe = Math.max(0, blocker.stats.pe - result.blockerPeCost);
+  blocker.stats.pt = Math.max(0, blocker.stats.pt - result.blockerPtCost);
 }
 
 export function chooseRivalDuelAction(
@@ -340,14 +485,17 @@ export function chooseKeeperAction(
   return { isHissatsu: false };
 }
 
-function formatElemSuffix(mult: number): string {
+function formatElemSuffix(mult: number, affinity = false): string {
+  const parts: string[] = [];
   if (mult > 1) {
-    return ', ×1.2';
+    parts.push('↑×1.2');
+  } else if (mult < 1) {
+    parts.push('↓×0.8');
   }
-  if (mult < 1) {
-    return ', ×0.8';
+  if (affinity) {
+    parts.push('★STAB');
   }
-  return '';
+  return parts.length > 0 ? `, ${parts.join(' ')}` : '';
 }
 
 function formatPowerTag(hissatsu: Hissatsu): string {
@@ -374,14 +522,17 @@ function buildDribbleBreakdown(
   const { stats } = attacker;
   const activeElement = hissatsu ? hissatsu.element : attacker.element;
   const elementMult = getElementMultiplier(activeElement, defenderElement);
+  const affinity = hasElementAffinity(attacker, hissatsu);
   const pePercent = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 100;
-  const elemSuffix = formatElemSuffix(elementMult);
+  const elemSuffix = formatElemSuffix(elementMult, affinity);
+  const stabDetail = affinity ? ' · Afinidad ×1.1' : '';
 
   if (hissatsu) {
     return {
       keyStatTag: `Fís ${stats.fisico} + ${formatCompactPowerTag(hissatsu)}${elemSuffix}`,
-      detailText: `Fís ${stats.fisico} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · ${formatPowerTag(hissatsu)} · Nv.${stats.level} · PE ${pePercent}%`,
+      detailText: `Fís ${stats.fisico} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · ${formatPowerTag(hissatsu)}${stabDetail} · Nv.${stats.level} · PE ${pePercent}%`,
       elementMult,
+      hasAffinity: affinity,
       pePercent,
     };
   }
@@ -390,6 +541,7 @@ function buildDribbleBreakdown(
     keyStatTag: `Fís ${stats.fisico}${elemSuffix}`,
     detailText: `Fís ${stats.fisico} · Ctrl ${stats.control} · Val ${stats.valor} · Nv.${stats.level} · PE ${pePercent}%`,
     elementMult,
+    hasAffinity: false,
     pePercent,
   };
 }
@@ -402,14 +554,17 @@ function buildBlockBreakdown(
   const { stats } = defender;
   const activeElement = hissatsu ? hissatsu.element : defender.element;
   const elementMult = getElementMultiplier(activeElement, attackerElement);
+  const affinity = hasElementAffinity(defender, hissatsu);
   const pePercent = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 100;
-  const elemSuffix = formatElemSuffix(elementMult);
+  const elemSuffix = formatElemSuffix(elementMult, affinity);
+  const stabDetail = affinity ? ' · Afinidad ×1.1' : '';
 
   if (hissatsu) {
     return {
       keyStatTag: `Def ${stats.defensa} + ${formatCompactPowerTag(hissatsu)}${elemSuffix}`,
-      detailText: `Def ${stats.defensa} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · ${formatPowerTag(hissatsu)} · Nv.${stats.level} · PE ${pePercent}%`,
+      detailText: `Def ${stats.defensa} · Ctrl ${stats.control} · Agu ${stats.aguante} · Val ${stats.valor} · ${formatPowerTag(hissatsu)}${stabDetail} · Nv.${stats.level} · PE ${pePercent}%`,
       elementMult,
+      hasAffinity: affinity,
       pePercent,
     };
   }
@@ -418,6 +573,7 @@ function buildBlockBreakdown(
     keyStatTag: `Def ${stats.defensa}${elemSuffix}`,
     detailText: `Def ${stats.defensa} · Ctrl ${stats.control} · Val ${stats.valor} · Nv.${stats.level} · PE ${pePercent}%`,
     elementMult,
+    hasAffinity: false,
     pePercent,
   };
 }
@@ -559,6 +715,7 @@ export function resolveShotDuel(
   keeperChoice: ShotChoice,
   distanceToGoal: number,
   rng: () => number = Math.random,
+  options: ShotDuelOptions = {},
 ): ShotDuelResult {
   const shooterTech = shooterChoice.isHissatsu ? shooterChoice.hissatsu : undefined;
   const keeperTech = keeperChoice.isHissatsu ? keeperChoice.hissatsu : undefined;
@@ -566,39 +723,54 @@ export function resolveShotDuel(
   const shotElement = shooterTech ? shooterTech.element : shooter.element;
   const catchElement = keeperTech ? keeperTech.element : keeper.element;
 
-  const shotPower = calculateShotPower(shooter, catchElement, distanceToGoal, shooterTech, rng);
+  const rawShotPower = calculateShotPower(shooter, catchElement, distanceToGoal, shooterTech, rng);
+  const reduction = Math.max(0, Math.round(options.powerReduction ?? 0));
+  const shotPower = Math.max(1, rawShotPower - reduction);
   const catchPower = calculateCatchPower(keeper, shotElement, keeperTech, rng);
 
   const shooterElemMult = getElementMultiplier(shotElement, catchElement);
   const keeperElemMult = getElementMultiplier(catchElement, shotElement);
+  const shooterAffinity = hasElementAffinity(shooter, shooterTech);
+  const keeperAffinity = hasElementAffinity(keeper, keeperTech);
   const shooterPePct =
     shooter.stats.maxPe > 0 ? Math.round((shooter.stats.pe / shooter.stats.maxPe) * 100) : 100;
   const keeperPePct =
     keeper.stats.maxPe > 0 ? Math.round((keeper.stats.pe / keeper.stats.maxPe) * 100) : 100;
 
+  const minDistFactor = shooterTech?.isLongShot ? 0.88 : 0.65;
+  const distDivisor = shooterTech?.isLongShot ? 4800 : 2400;
   const distFactorPct = Math.round(
-    clamp(1 - Math.max(0, distanceToGoal - 320) / 2400, 0.65, 1) * 100,
+    clamp(1 - Math.max(0, distanceToGoal - 320) / distDivisor, minDistFactor, 1) * 100,
   );
+
+  const blockNote =
+    reduction > 0
+      ? ` · Bloq.${options.blockerShortName ? ` ${options.blockerShortName}` : ''} -${reduction}`
+      : '';
+  const shooterStabNote = shooterAffinity ? ' · Afinidad ×1.1' : '';
+  const keeperStabNote = keeperAffinity ? ' · Afinidad ×1.1' : '';
 
   const shooterBreakdown: DuelBreakdownSide = {
     keyStatTag: shooterTech
-      ? `Tir ${shooter.stats.tiro} + ${formatCompactPowerTag(shooterTech)}${formatElemSuffix(shooterElemMult)}`
-      : `Tir ${shooter.stats.tiro}${formatElemSuffix(shooterElemMult)}`,
+      ? `Tir ${shooter.stats.tiro} + ${formatCompactPowerTag(shooterTech)}${formatElemSuffix(shooterElemMult, shooterAffinity)}${reduction > 0 ? `, -${reduction}` : ''}`
+      : `Tir ${shooter.stats.tiro}${formatElemSuffix(shooterElemMult)}${reduction > 0 ? `, -${reduction}` : ''}`,
     detailText: shooterTech
-      ? `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · ${formatPowerTag(shooterTech)} · Dist ${distFactorPct}% · Nv.${shooter.stats.level} · PE ${shooterPePct}%`
-      : `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · Dist ${distFactorPct}% · Nv.${shooter.stats.level} · PE ${shooterPePct}%`,
+      ? `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · ${formatPowerTag(shooterTech)}${shooterStabNote} · Dist ${distFactorPct}%${blockNote} · Nv.${shooter.stats.level} · PE ${shooterPePct}%`
+      : `Tir ${shooter.stats.tiro} · Ctrl ${shooter.stats.control} · Val ${shooter.stats.valor} · Dist ${distFactorPct}%${blockNote} · Nv.${shooter.stats.level} · PE ${shooterPePct}%`,
     elementMult: shooterElemMult,
+    hasAffinity: shooterAffinity,
     pePercent: shooterPePct,
   };
 
   const keeperBreakdown: DuelBreakdownSide = {
     keyStatTag: keeperTech
-      ? `Def ${keeper.stats.defensa} + ${formatCompactPowerTag(keeperTech)}${formatElemSuffix(keeperElemMult)}`
+      ? `Def ${keeper.stats.defensa} + ${formatCompactPowerTag(keeperTech)}${formatElemSuffix(keeperElemMult, keeperAffinity)}`
       : `Def ${keeper.stats.defensa}${formatElemSuffix(keeperElemMult)}`,
     detailText: keeperTech
-      ? `Def ${keeper.stats.defensa} · Agu ${keeper.stats.aguante} · Val ${keeper.stats.valor} · ${formatPowerTag(keeperTech)} · Nv.${keeper.stats.level} · PE ${keeperPePct}%`
+      ? `Def ${keeper.stats.defensa} · Agu ${keeper.stats.aguante} · Val ${keeper.stats.valor} · ${formatPowerTag(keeperTech)}${keeperStabNote} · Nv.${keeper.stats.level} · PE ${keeperPePct}%`
       : `Def ${keeper.stats.defensa} · Agu ${keeper.stats.aguante} · Val ${keeper.stats.valor} · Nv.${keeper.stats.level} · PE ${keeperPePct}%`,
     elementMult: keeperElemMult,
+    hasAffinity: keeperAffinity,
     pePercent: keeperPePct,
   };
 

@@ -47,6 +47,9 @@ export interface RomHissatsu {
   readonly partners: number;
   readonly subType: number;
   readonly specialFlag: number;
+  readonly isLongShot?: boolean;
+  readonly isShotBlock?: boolean;
+  readonly specialTag?: 'L' | 'B' | null;
   readonly evolutionGroupId: number | null;
   readonly evolutionFamily: EvolutionFamily | null;
   readonly maxEvolutionStage: number;
@@ -178,8 +181,20 @@ export interface PvpMatchSetup {
   readonly awayTeamName: string;
   readonly blueSquad: PvpPlayerBlueprint[];
   readonly redSquad: PvpPlayerBlueprint[];
+  readonly blueBench: PvpPlayerBlueprint[];
+  readonly redBench: PvpPlayerBlueprint[];
   readonly usedRomData: boolean;
   readonly evolutionRule: EvolutionRulePolicy;
+}
+
+export interface StatTrainingBonus {
+  readonly tiro?: number;
+  readonly fisico?: number;
+  readonly control?: number;
+  readonly defensa?: number;
+  readonly rapidez?: number;
+  readonly aguante?: number;
+  readonly valor?: number;
 }
 
 export interface BuildProfileOptions {
@@ -188,12 +203,23 @@ export interface BuildProfileOptions {
   readonly extraCommandIds?: readonly number[];
   readonly evolutionRule?: EvolutionRulePolicy;
   readonly progressManager?: HissatsuProgressManager;
+  readonly trainingBonus?: StatTrainingBonus;
 }
 
 export interface CreatePvpMatchOptions {
   readonly evolutionRule?: EvolutionRulePolicy;
   readonly playerProgressManager?: HissatsuProgressManager;
   readonly rivalProgressManager?: HissatsuProgressManager;
+  readonly trainingByRomId?: Readonly<Record<string, StatTrainingBonus>>;
+}
+
+export interface CustomSquadConfig {
+  readonly name: string;
+  readonly level: number;
+  readonly unlockAllMoves: boolean;
+  readonly formationRomId: number;
+  readonly starterRomIds: readonly number[];
+  readonly benchRomIds: readonly number[];
 }
 
 export type SpriteDirection = 'down' | 'up' | 'left' | 'right';
@@ -504,7 +530,20 @@ export function buildPlayerProfileFromRom(
     (teamPrefix === 'blue'
       ? defaultHissatsuProgress
       : new HissatsuProgressManager(new InMemoryHissatsuStore()));
-  const stats = computePlayerStatsAtLevel(romPlayer, level, db.growthCurves);
+  const baseStats = computePlayerStatsAtLevel(romPlayer, level, db.growthCurves);
+  const tb = options.trainingBonus;
+  const stats: PlayerStats = tb
+    ? {
+        ...baseStats,
+        tiro: baseStats.tiro + (tb.tiro ?? 0),
+        fisico: baseStats.fisico + (tb.fisico ?? 0),
+        control: baseStats.control + (tb.control ?? 0),
+        defensa: baseStats.defensa + (tb.defensa ?? 0),
+        rapidez: baseStats.rapidez + (tb.rapidez ?? 0),
+        aguante: baseStats.aguante + (tb.aguante ?? 0),
+        valor: baseStats.valor + (tb.valor ?? 0),
+      }
+    : baseStats;
 
   const commandIds: number[] = [];
   for (const entry of romPlayer.learnset) {
@@ -532,6 +571,12 @@ export function buildPlayerProfileFromRom(
       continue;
     }
 
+    const isLongShot =
+      romTech.isLongShot ?? (romTech.type === 'TIRO' && Boolean(romTech.specialFlag & 0x01));
+    const isShotBlock =
+      romTech.isShotBlock ?? (romTech.type === 'BLOQUEO' && Boolean(romTech.specialFlag & 0x02));
+    const specialTag = romTech.specialTag ?? (isLongShot ? 'L' : isShotBlock ? 'B' : null);
+
     const baseTech: Hissatsu = {
       id: romTech.id,
       romId: romTech.romId,
@@ -540,6 +585,9 @@ export function buildPlayerProfileFromRom(
       type: romTech.type,
       element: romTech.element,
       basePower: romTech.basePower,
+      isLongShot,
+      isShotBlock,
+      specialTag,
       evolutionGroupId: romTech.evolutionGroupId,
       ptCost: romTech.ptCost,
     };
@@ -632,6 +680,7 @@ function build11v11SquadFromFormation(
   formationRomId: number,
   roster: readonly RosterMemberSpec[],
   options: BuildProfileOptions,
+  trainingByRomId?: Readonly<Record<string, StatTrainingBonus>>,
 ): { squad: PvpPlayerBlueprint[]; formationName: string } {
   const formation = db.formationsByRomId.get(formationRomId);
   const slots =
@@ -665,6 +714,7 @@ function build11v11SquadFromFormation(
     const baseProfile = buildPlayerProfileFromRom(db, romPlayer, teamPrefix, {
       ...options,
       extraCommandIds: member.extraCommandIds,
+      trainingBonus: trainingByRomId?.[String(romPlayer.romId)],
     });
     const assignedRole: PlayerRole = member.roleOverride ?? slot.role;
     const profile: PlayerProfile =
@@ -684,6 +734,113 @@ function build11v11SquadFromFormation(
   }
 
   return { squad: result, formationName };
+}
+
+function buildBenchSquad(
+  db: RomDatabase,
+  teamPrefix: 'blue' | 'red',
+  benchSpecs: readonly RosterMemberSpec[],
+  options: BuildProfileOptions,
+  trainingByRomId?: Readonly<Record<string, StatTrainingBonus>>,
+): PvpPlayerBlueprint[] {
+  const bench: PvpPlayerBlueprint[] = [];
+  for (const member of benchSpecs) {
+    const romPlayer = db.playersByRomId.get(member.romId);
+    if (!romPlayer) {
+      continue;
+    }
+    const baseProfile = buildPlayerProfileFromRom(db, romPlayer, teamPrefix, {
+      ...options,
+      extraCommandIds: member.extraCommandIds,
+      trainingBonus: trainingByRomId?.[String(romPlayer.romId)],
+    });
+    const profile: PlayerProfile =
+      member.roleOverride && member.roleOverride !== baseProfile.role
+        ? { ...baseProfile, role: member.roleOverride }
+        : baseProfile;
+    bench.push({
+      profile,
+      homeX: 0,
+      homeY: 0,
+      spawnX: 0,
+      spawnY: 0,
+      romId: romPlayer.romId,
+      faceId: romPlayer.assets.faceId,
+      faceUrl: getPlayerFaceUrl(romPlayer.assets.faceId),
+    });
+  }
+  return bench;
+}
+
+export const PRESET_BALANCED_HOME_STARTERS: readonly number[] = [
+  1, 2, 3, 1025, 5, 6, 29, 7, 1024, 10, 11,
+];
+export const PRESET_BALANCED_HOME_BENCH: readonly number[] = [15, 4, 9, 12, 1582];
+
+export const PRESET_TOP_HOME_STARTERS: readonly number[] = [
+  1, 2, 1531, 1025, 1567, 29, 1024, 157, 1514, 10, 1406,
+];
+export const PRESET_TOP_HOME_BENCH: readonly number[] = [1580, 3, 1585, 1588, 1582];
+
+/**
+ * Construye un partido PvP vs IA usando una de las 4 plantillas editables del usuario
+ * (11 titulares + 5 suplentes + formación elegida + entrenamientos aplicados).
+ */
+export function createCustomPvpMatch(
+  db: RomDatabase | null,
+  userSquad: CustomSquadConfig,
+  rivalPresetId: PvpPresetId = 'balanced',
+  options: CreatePvpMatchOptions = {},
+): PvpMatchSetup {
+  const rivalTemplate = createPvpPresetMatch(db, rivalPresetId, options);
+  if (!db) {
+    return rivalTemplate;
+  }
+
+  const evolutionRule = options.evolutionRule ?? DEFAULT_EVOLUTION_RULE;
+  const playerProgress = options.playerProgressManager ?? defaultHissatsuProgress;
+  const blueOpts: BuildProfileOptions = {
+    level: userSquad.level,
+    unlockAllMoves: userSquad.unlockAllMoves,
+    evolutionRule,
+    progressManager: playerProgress,
+  };
+
+  const starterSpecs: RosterMemberSpec[] = userSquad.starterRomIds.map((romId) =>
+    romId === 1531 ? { romId, extraCommandIds: [387] } : { romId },
+  );
+  const benchSpecs: RosterMemberSpec[] = userSquad.benchRomIds.map((romId) => ({ romId }));
+
+  const blueBuilt = build11v11SquadFromFormation(
+    db,
+    'blue',
+    userSquad.formationRomId,
+    starterSpecs,
+    blueOpts,
+    options.trainingByRomId,
+  );
+  const blueBench = buildBenchSquad(
+    db,
+    'blue',
+    benchSpecs,
+    blueOpts,
+    options.trainingByRomId,
+  );
+
+  return {
+    presetId: rivalPresetId,
+    title: `${userSquad.name} vs ${rivalTemplate.awayTeamName}`,
+    subtitle: `11v11 ${blueBuilt.formationName} · Nv. ${userSquad.level} · ${blueBench.length} suplentes`,
+    formationName: blueBuilt.formationName,
+    homeTeamName: userSquad.name.toUpperCase().slice(0, 14),
+    awayTeamName: rivalTemplate.awayTeamName,
+    blueSquad: blueBuilt.squad,
+    redSquad: rivalTemplate.redSquad,
+    blueBench,
+    redBench: rivalTemplate.redBench,
+    usedRomData: true,
+    evolutionRule,
+  };
 }
 
 /**
@@ -715,17 +872,19 @@ export function createPvpPresetMatch(
       awayTeamName: 'ROYAL',
       blueSquad: createBlueSquad(),
       redSquad: createRedSquad(),
+      blueBench: [],
+      redBench: [],
       usedRomData: false,
       evolutionRule,
     };
   }
 
   if (presetId === 'top') {
-    // Preset "Top / Roto" 11v11 (Formación 4-3-3 romId=8): Nv. 99 + learnset completo
+    // Preset "Top / Roto" 16v16 (11 titulares en 4-3-3 + 5 suplentes): Nv. 99 + learnset completo
     const blueRoster: RosterMemberSpec[] = [
       { romId: 1 },                                  // 0: POR Mark Evans
       { romId: 2 },                                  // 1: DEF Nathan Swift
-      { romId: 1531, extraCommandIds: [130] },       // 2: DEF Scott Banyan (+ Campo torbellino)
+      { romId: 1531, extraCommandIds: [387] },       // 2: DEF Scott Banyan (+ Campo torbellino [B])
       { romId: 1025 },                               // 3: DEF Bobby Shearer
       { romId: 1567 },                               // 4: DEF Hurley Kane
       { romId: 29 },                                 // 5: MC Jude Sharp
@@ -734,6 +893,13 @@ export function createPvpPresetMatch(
       { romId: 1514 },                               // 8: DEL Shawn Froste
       { romId: 10 },                                 // 9: DEL Axel Blaze
       { romId: 1406 },                               // 10: DEL Xene
+    ];
+    const blueBenchSpecs: RosterMemberSpec[] = [
+      { romId: 1580 }, // POR Thomas Feldt
+      { romId: 3 },    // DEF Jack Wallside
+      { romId: 1585 }, // MC Steve Grim
+      { romId: 1588 }, // MC Maxwell Carson
+      { romId: 1582 }, // DEL Shadow Cimmerian
     ];
 
     const redRoster: RosterMemberSpec[] = [
@@ -748,6 +914,13 @@ export function createPvpPresetMatch(
       { romId: 1460 },                               // 8: DEL Claude Beacons (Torch)
       { romId: 1471 },                               // 9: DEL Bryce Whitingale (Gazelle)
       { romId: 1461 },                               // 10: DEL Neppten
+    ];
+    const redBenchSpecs: RosterMemberSpec[] = [
+      { romId: 1396 }, // POR Nero
+      { romId: 1581 }, // DEF Malcolm Night
+      { romId: 1584 }, // MC Tod Ironside
+      { romId: 1382 }, // MC Janus
+      { romId: 1542 }, // DEL David Samford
     ];
 
     const blueOpts: BuildProfileOptions = {
@@ -770,18 +943,20 @@ export function createPvpPresetMatch(
     return {
       presetId: 'top',
       title: 'PvP Top / Roto 11v11 (Nv. 99)',
-      subtitle: `11v11 ${blueBuilt.formationName} · Nv. 99 · Evolución real por usos`,
+      subtitle: `11v11 ${blueBuilt.formationName} · Nv. 99 · 5 suplentes`,
       formationName: blueBuilt.formationName,
       homeTeamName: 'ALL-STARS',
       awayTeamName: 'CAOS IX',
       blueSquad: blueBuilt.squad,
       redSquad: redBuilt.squad,
+      blueBench: buildBenchSquad(db, 'blue', blueBenchSpecs, blueOpts),
+      redBench: buildBenchSquad(db, 'red', redBenchSpecs, redOpts),
       usedRomData: true,
       evolutionRule,
     };
   }
 
-  // Preset "Equilibrado" 11v11 (Formación 4-4-2 romId=0): Nv. 50 sin desbloqueos de historia rotos
+  // Preset "Equilibrado" 16v16 (11 titulares en 4-4-2 + 5 suplentes): Nv. 50
   const blueRoster: RosterMemberSpec[] = [
     { romId: 1 },    // 0: POR Mark Evans
     { romId: 2 },    // 1: DEF Nathan Swift
@@ -794,6 +969,13 @@ export function createPvpPresetMatch(
     { romId: 1024 }, // 8: MC Erik Eagle
     { romId: 10 },   // 9: DEL Axel Blaze
     { romId: 11 },   // 10: DEL Kevin Dragonfly
+  ];
+  const blueBenchSpecs: RosterMemberSpec[] = [
+    { romId: 15 },   // POR Silvia Woods
+    { romId: 4 },    // DEF Jim Wraith
+    { romId: 9 },    // DEL Maxwell Carson
+    { romId: 12 },   // DEL William Glass
+    { romId: 1582 }, // DEL Shadow Cimmerian
   ];
 
   const redRoster: RosterMemberSpec[] = [
@@ -808,6 +990,13 @@ export function createPvpPresetMatch(
     { romId: 1541 },                       // 8: MC Caleb Stonewall
     { romId: 1514 },                       // 9: DEL Shawn Froste
     { romId: 30 },                         // 10: DEL David Samford
+  ];
+  const redBenchSpecs: RosterMemberSpec[] = [
+    { romId: 1548 }, // POR Darren LaChance
+    { romId: 1583 }, // DEF Jim Wraith
+    { romId: 1539 }, // MC Sue Sparrow
+    { romId: 1460 }, // DEL Claude Beacons (Torch)
+    { romId: 1471 }, // DEL Bryce Whitingale (Gazelle)
   ];
 
   const blueBalancedOpts: BuildProfileOptions = {
@@ -830,12 +1019,14 @@ export function createPvpPresetMatch(
   return {
     presetId: 'balanced',
     title: 'PvP Equilibrado 11v11 (Nv. 50)',
-    subtitle: `11v11 ${blueBuilt.formationName} · Nv. 50 · Evolución real por usos`,
+    subtitle: `11v11 ${blueBuilt.formationName} · Nv. 50 · 5 suplentes`,
     formationName: blueBuilt.formationName,
     homeTeamName: 'RAIMON',
     awayTeamName: 'SELECCIÓN',
     blueSquad: blueBuilt.squad,
     redSquad: redBuilt.squad,
+    blueBench: buildBenchSquad(db, 'blue', blueBenchSpecs, blueBalancedOpts),
+    redBench: buildBenchSquad(db, 'red', redBenchSpecs, redBalancedOpts),
     usedRomData: true,
     evolutionRule,
   };

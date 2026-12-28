@@ -1,5 +1,11 @@
 export type TeamId = 'player' | 'rival';
 
+export type TeamTactic = 'offensive' | 'balanced' | 'defensive';
+
+export type MatchHalf = 1 | 2;
+
+export const HALF_DURATION_SECONDS = 150; // 2:30 minutos reales por parte
+
 export interface Vec2 {
   x: number;
   y: number;

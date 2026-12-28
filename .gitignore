@@ -26,6 +26,7 @@ dist-ssr
 # Datos y assets extraídos de la ROM (regenerables con npm run extract:rom)
 public/assets/ie2/
 public/data/
+tools/ie2-3d-poc/dump/
 *.nds
 *.pkb
 *.pkh

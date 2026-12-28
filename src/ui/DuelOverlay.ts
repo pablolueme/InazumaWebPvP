@@ -1,8 +1,12 @@
 import {
   getAffordableHissatsu,
+  getAffordableLongShots,
+  getAffordableShotBlockHissatsu,
   getEffectiveHissatsuPower,
+  getElementAdvantage,
   getHissatsuDisplayName,
   getHissatsuEvolutionBonus,
+  hasElementAffinity,
 } from '../core/duelEngine';
 import type {
   DuelChoice,
@@ -11,6 +15,7 @@ import type {
   Hissatsu,
   HissatsuType,
   PlayerProfile,
+  ShotBlockResult,
   ShotChoice,
   ShotDuelResult,
 } from '../core/duelEngine';
@@ -42,9 +47,45 @@ function formatChoiceLabel(choice: DuelChoice): string {
 
 function formatShotChoiceLabel(choice: ShotChoice, defaultLabel: string): string {
   if (choice.isHissatsu && choice.hissatsu) {
-    return `🔥 ${escapeHtml(getHissatsuDisplayName(choice.hissatsu))}`;
+    const tag = choice.hissatsu.isLongShot ? ' [L]' : '';
+    return `🔥 ${escapeHtml(getHissatsuDisplayName(choice.hissatsu))}${tag}`;
   }
   return defaultLabel;
+}
+
+function renderElementAdvantageBadge(
+  actorElement: Element,
+  opponentElement?: Element,
+  compact = false,
+): string {
+  if (!opponentElement) {
+    return '';
+  }
+  const adv = getElementAdvantage(actorElement, opponentElement);
+  if (adv === 'advantage') {
+    return `<span class="elem-adv-badge elem-adv-badge--up" title="Ventaja elemental (×1.2)">${compact ? '↑ ×1.2' : '↑ Ventaja ×1.2'}</span>`;
+  }
+  if (adv === 'disadvantage') {
+    return `<span class="elem-adv-badge elem-adv-badge--down" title="Desventaja elemental (×0.8)">${compact ? '↓ ×0.8' : '↓ Desventaja ×0.8'}</span>`;
+  }
+  return '';
+}
+
+function renderSpecialTagBadge(tech: Hissatsu): string {
+  if (tech.isLongShot) {
+    return '<span class="tech-flag-badge tech-flag-badge--long" title="Tiro lejano (desde cualquier zona)">L</span>';
+  }
+  if (tech.isShotBlock) {
+    return '<span class="tech-flag-badge tech-flag-badge--block" title="Bloqueo de tiro">B</span>';
+  }
+  return '';
+}
+
+function renderAffinityBadge(actor: PlayerProfile, tech: Hissatsu): string {
+  if (!hasElementAffinity(actor, tech)) {
+    return '';
+  }
+  return '<span class="tech-affinity-badge" title="Mismo elemento que el jugador (×1.1)">★ Afinidad</span>';
 }
 
 function renderTechUsageTag(tech: Hissatsu): string {
@@ -59,9 +100,11 @@ function renderTechUsageTag(tech: Hissatsu): string {
 }
 
 function renderTechButtonHtml(
+  actor: PlayerProfile,
   tech: Hissatsu,
   canAfford: boolean,
-  dataAttrName: 'data-tech-id' | 'data-shot-tech-id' | 'data-keeper-tech-id',
+  dataAttrName: 'data-tech-id' | 'data-shot-tech-id' | 'data-keeper-tech-id' | 'data-block-tech-id',
+  opponentElement?: Element,
 ): string {
   const elMeta = ELEMENT_LABELS[tech.element];
   const displayName = escapeHtml(getHissatsuDisplayName(tech));
@@ -81,8 +124,13 @@ function renderTechButtonHtml(
     >
       <span class="duel-tech-main">
         <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+        ${renderSpecialTagBadge(tech)}
         <span class="duel-tech-text">
-          <span class="duel-tech-name">${displayName}</span>
+          <span class="duel-tech-name-row">
+            <span class="duel-tech-name">${displayName}</span>
+            ${renderElementAdvantageBadge(tech.element, opponentElement, true)}
+            ${renderAffinityBadge(actor, tech)}
+          </span>
           ${renderTechUsageTag(tech)}
         </span>
       </span>
@@ -139,6 +187,17 @@ export interface GoalCelebrationOptions {
   readonly shotTechName?: string;
 }
 
+export interface OpenShotMenuOptions {
+  readonly longShotOnly?: boolean;
+}
+
+export interface BenchModalOptions {
+  readonly title: string;
+  readonly subtitle: string;
+  readonly resumeLabel: string;
+  readonly onReturnToMenu?: () => void;
+}
+
 export class DuelOverlay {
   private readonly container: HTMLElement;
   private rafId: number | null = null;
@@ -150,6 +209,7 @@ export class DuelOverlay {
 
   public openCommandMenu(
     userProfile: PlayerProfile,
+    opponentProfile: PlayerProfile,
     techType: Extract<HissatsuType, 'REGATE' | 'BLOQUEO'>,
     onChoose: (choice: DuelChoice) => void,
   ): void {
@@ -165,15 +225,24 @@ export class DuelOverlay {
       techType === 'REGATE' ? 'Supertécnicas de Regate' : 'Supertécnicas de Bloqueo';
     const rolePrompt = techType === 'REGATE' ? 'Elige regate' : 'Elige defensa';
     const elMeta = ELEMENT_LABELS[userProfile.element];
+    const oppElMeta = ELEMENT_LABELS[opponentProfile.element];
 
     const techListHtml = matchingTechs
-      .map((tech) => renderTechButtonHtml(tech, userProfile.stats.pt >= tech.ptCost, 'data-tech-id'))
+      .map((tech) =>
+        renderTechButtonHtml(
+          userProfile,
+          tech,
+          userProfile.stats.pt >= tech.ptCost,
+          'data-tech-id',
+          opponentProfile.element,
+        ),
+      )
       .join('');
 
     this.container.innerHTML = `
       <div class="duel-dock">
         <div class="duel-tech-drawer" data-role="tech-drawer" hidden>
-          <div class="duel-tech-drawer-title">${drawerTitle}</div>
+          <div class="duel-tech-drawer-title">${drawerTitle} (vs ${escapeHtml(opponentProfile.shortName)} · ${oppElMeta.label})</div>
           <div class="duel-tech-list">
             ${techListHtml || '<div class="duel-tech-empty">Sin técnicas disponibles</div>'}
           </div>
@@ -185,6 +254,7 @@ export class DuelOverlay {
             <div class="duel-actor-top">
               <span class="duel-actor-name">${escapeHtml(userProfile.name)}</span>
               <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+              ${renderElementAdvantageBadge(userProfile.element, opponentProfile.element)}
               <span class="duel-actor-prompt">${rolePrompt}</span>
             </div>
             <div class="duel-actor-sub">
@@ -258,28 +328,44 @@ export class DuelOverlay {
   public openShotMenu(
     shooter: PlayerProfile,
     keeper: PlayerProfile,
-    onChoose: (choice: ShotChoice) => void,
+    onChoose: (choice: ShotChoice | null) => void,
+    options: OpenShotMenuOptions = {},
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
 
-    const shotTechs = shooter.hissatsu.filter((tech) => tech.type === 'TIRO');
-    const affordableShots = getAffordableHissatsu(shooter, 'TIRO');
+    const longShotOnly = Boolean(options.longShotOnly);
+    const shotTechs = longShotOnly
+      ? shooter.hissatsu.filter((tech) => tech.type === 'TIRO' && Boolean(tech.isLongShot))
+      : shooter.hissatsu.filter((tech) => tech.type === 'TIRO');
+    const affordableShots = longShotOnly
+      ? getAffordableLongShots(shooter)
+      : getAffordableHissatsu(shooter, 'TIRO');
     const hasAffordableShot = affordableShots.length > 0;
-    let drawerOpen = false;
+    let drawerOpen = longShotOnly;
 
     const techListHtml = shotTechs
       .map((tech) =>
-        renderTechButtonHtml(tech, shooter.stats.pt >= tech.ptCost, 'data-shot-tech-id'),
+        renderTechButtonHtml(
+          shooter,
+          tech,
+          shooter.stats.pt >= tech.ptCost,
+          'data-shot-tech-id',
+          keeper.element,
+        ),
       )
       .join('');
 
     this.container.innerHTML = `
       <div class="duel-dock">
-        <div class="duel-tech-drawer" data-role="shot-drawer" hidden>
-          <div class="duel-tech-drawer-title">Supertécnicas de Tiro contra ${escapeHtml(keeper.shortName)}</div>
+        <div class="duel-tech-drawer" data-role="shot-drawer" ${drawerOpen ? '' : 'hidden'}>
+          <div class="duel-tech-drawer-title">${
+            longShotOnly
+              ? `Tiros Lejanos (L) contra ${escapeHtml(keeper.shortName)}`
+              : `Supertécnicas de Tiro contra ${escapeHtml(keeper.shortName)}`
+          }</div>
           <div class="duel-tech-list">
-            ${techListHtml || '<div class="duel-tech-empty">Sin tiros especiales</div>'}
+            ${techListHtml || '<div class="duel-tech-empty">Sin tiros especiales disponibles</div>'}
           </div>
         </div>
 
@@ -287,11 +373,14 @@ export class DuelOverlay {
           <div class="duel-actor-side">
             ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--home')}
             <div class="duel-actor-info">
-              <span class="duel-actor-name">${escapeHtml(shooter.shortName)}</span>
+              <div class="duel-actor-top">
+                <span class="duel-actor-name">${escapeHtml(shooter.shortName)}</span>
+                ${renderElementAdvantageBadge(shooter.element, keeper.element, true)}
+              </div>
               <span class="duel-actor-sub">Tir ${shooter.stats.tiro} · ${shooter.stats.pt} PT</span>
             </div>
           </div>
-          <span class="duel-mini-vs">VS</span>
+          <span class="duel-mini-vs">${longShotOnly ? 'TIRO L' : 'VS'}</span>
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">
               <span class="duel-actor-name">${escapeHtml(keeper.shortName)}</span>
@@ -302,19 +391,29 @@ export class DuelOverlay {
         </div>
 
         <div class="duel-counter-actions">
-          <button type="button" class="duel-btn duel-btn--side" data-action="TIRO_NORMAL">
-            <span class="duel-btn-icon">⚽</span>
-            <span class="duel-btn-label">Tiro Normal</span>
-          </button>
+          ${
+            longShotOnly
+              ? `
+                <button type="button" class="duel-btn duel-btn--pass" data-action="TIRO_CANCEL">
+                  <span class="duel-btn-label">Cancelar</span>
+                </button>
+              `
+              : `
+                <button type="button" class="duel-btn duel-btn--side" data-action="TIRO_NORMAL">
+                  <span class="duel-btn-icon">⚽</span>
+                  <span class="duel-btn-label">Tiro Normal</span>
+                </button>
+              `
+          }
 
           <button
             type="button"
-            class="duel-btn duel-btn--tech"
+            class="duel-btn duel-btn--tech ${drawerOpen ? 'is-active' : ''}"
             data-action="TIRO_TECH"
             ${hasAffordableShot ? '' : 'disabled'}
           >
             <span class="duel-btn-icon">🔥</span>
-            <span class="duel-btn-label">Supertécnica de Tiro</span>
+            <span class="duel-btn-label">${longShotOnly ? 'Tiro Lejano (L)' : 'Supertécnica de Tiro'}</span>
             <span class="duel-btn-sub">${
               hasAffordableShot
                 ? `${escapeHtml(getHissatsuDisplayName(affordableShots[0]))} (${affordableShots[0].ptCost} PT)`
@@ -330,12 +429,16 @@ export class DuelOverlay {
     const normalBtn = this.container.querySelector<HTMLButtonElement>(
       '[data-action="TIRO_NORMAL"]',
     );
+    const cancelBtn = this.container.querySelector<HTMLButtonElement>(
+      '[data-action="TIRO_CANCEL"]',
+    );
     const techToggleBtn = this.container.querySelector<HTMLButtonElement>(
       '[data-action="TIRO_TECH"]',
     );
     const shotDrawer = this.container.querySelector<HTMLElement>('[data-role="shot-drawer"]');
 
     normalBtn?.addEventListener('click', () => onChoose({ isHissatsu: false }));
+    cancelBtn?.addEventListener('click', () => onChoose(null));
 
     techToggleBtn?.addEventListener('click', () => {
       if (!shotDrawer) {
@@ -358,6 +461,168 @@ export class DuelOverlay {
     });
   }
 
+  public openShotBlockMenu(
+    blocker: PlayerProfile,
+    shooter: PlayerProfile,
+    shooterChoice: ShotChoice,
+    onChoose: (choice: ShotChoice | null) => void,
+  ): void {
+    this.clearTimers();
+    this.container.classList.add('is-open');
+
+    const shotElement = shooterChoice.isHissatsu && shooterChoice.hissatsu
+      ? shooterChoice.hissatsu.element
+      : shooter.element;
+    // Estricto: NUNCA mostrar técnicas defensivas sin flag isShotBlock (insignia B)
+    const affordableBlocks = getAffordableShotBlockHissatsu(blocker);
+    const hasAffordableBlock = affordableBlocks.length > 0;
+    let drawerOpen = hasAffordableBlock;
+
+    const incomingLabel = formatShotChoiceLabel(shooterChoice, '⚽ Tiro Normal');
+    const techListHtml = affordableBlocks
+      .map((tech) =>
+        renderTechButtonHtml(
+          blocker,
+          tech,
+          true,
+          'data-block-tech-id',
+          shotElement,
+        ),
+      )
+      .join('');
+
+    this.container.innerHTML = `
+      <div class="duel-dock">
+        ${
+          hasAffordableBlock
+            ? `
+              <div class="duel-tech-drawer" data-role="block-drawer" ${drawerOpen ? '' : 'hidden'}>
+                <div class="duel-tech-drawer-title">Intercepción en Cono Azul — Técnicas [B] de ${escapeHtml(blocker.shortName)}</div>
+                <div class="duel-tech-list">${techListHtml}</div>
+              </div>
+            `
+            : ''
+        }
+
+        <div class="duel-actor-bar duel-actor-bar--versus duel-actor-bar--block">
+          <div class="duel-actor-side">
+            ${renderPixelPortraitHtml(blocker, 48, 'pixel-portrait-frame--home')}
+            <div class="duel-actor-info">
+              <div class="duel-actor-top">
+                <span class="duel-actor-name">${escapeHtml(blocker.shortName)} (${blocker.role})</span>
+                ${renderElementAdvantageBadge(blocker.element, shotElement, true)}
+              </div>
+              <span class="duel-actor-sub">Def ${blocker.stats.defensa} · PT ${blocker.stats.pt}/${blocker.stats.maxPt}</span>
+            </div>
+          </div>
+          <div class="duel-incoming-shot">
+            <span class="duel-incoming-badge duel-incoming-badge--block">🛡️ ¡BLOQUEO DE TIRO!</span>
+            <span class="duel-incoming-name">${incomingLabel}</span>
+          </div>
+          <div class="duel-actor-side duel-actor-side--away">
+            <div class="duel-actor-info duel-actor-info--right">
+              <span class="duel-actor-name">${escapeHtml(shooter.shortName)}</span>
+              <span class="duel-actor-sub">Tir ${shooter.stats.tiro}</span>
+            </div>
+            ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--away')}
+          </div>
+        </div>
+
+        <div class="${hasAffordableBlock ? 'duel-actions-row' : 'duel-counter-actions'}">
+          <button type="button" class="duel-btn duel-btn--side" data-action="BLOCK_NORMAL">
+            <span class="duel-btn-icon">🛡️</span>
+            <span class="duel-btn-label">Bloqueo con el cuerpo</span>
+            <span class="duel-btn-sub">Reducción mínima (~5%)</span>
+          </button>
+
+          ${
+            hasAffordableBlock
+              ? `
+                <button
+                  type="button"
+                  class="duel-btn duel-btn--tech ${drawerOpen ? 'is-active' : ''}"
+                  data-action="BLOCK_TECH"
+                >
+                  <span class="duel-btn-icon">⚡</span>
+                  <span class="duel-btn-label">Técnica [B]</span>
+                  <span class="duel-btn-sub">${escapeHtml(getHissatsuDisplayName(affordableBlocks[0]))} (${affordableBlocks[0].ptCost} PT)</span>
+                </button>
+              `
+              : ''
+          }
+
+          <button type="button" class="duel-btn duel-btn--pass" data-action="BLOCK_SKIP">
+            <span class="duel-btn-label">Dejar al portero</span>
+            <span class="duel-btn-sub">Sin reducción (0)</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    const normalBtn = this.container.querySelector<HTMLButtonElement>('[data-action="BLOCK_NORMAL"]');
+    const skipBtn = this.container.querySelector<HTMLButtonElement>('[data-action="BLOCK_SKIP"]');
+    const techToggleBtn = this.container.querySelector<HTMLButtonElement>('[data-action="BLOCK_TECH"]');
+    const blockDrawer = this.container.querySelector<HTMLElement>('[data-role="block-drawer"]');
+
+    normalBtn?.addEventListener('click', () => onChoose({ isHissatsu: false }));
+    skipBtn?.addEventListener('click', () => onChoose(null));
+    techToggleBtn?.addEventListener('click', () => {
+      if (!blockDrawer) {
+        return;
+      }
+      drawerOpen = !drawerOpen;
+      blockDrawer.hidden = !drawerOpen;
+      techToggleBtn.classList.toggle('is-active', drawerOpen);
+    });
+
+    const techButtons = this.container.querySelectorAll<HTMLButtonElement>('[data-block-tech-id]');
+    techButtons.forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const techId = btn.dataset.blockTechId;
+        const selected = affordableBlocks.find((t) => t.id === techId);
+        if (selected && blocker.stats.pt >= selected.ptCost) {
+          onChoose({ isHissatsu: true, hissatsu: selected });
+        }
+      });
+    });
+  }
+
+  public showShotBlockResult(
+    blocker: PlayerProfile,
+    shooter: PlayerProfile,
+    result: ShotBlockResult,
+    durationMs: number,
+    onDone: () => void,
+    usageResults: readonly HissatsuUseResult[] = [],
+  ): void {
+    this.clearTimers();
+    this.container.classList.add('is-open');
+
+    const blockLabel =
+      result.blockerChoice.isHissatsu && result.blockerChoice.hissatsu
+        ? `🛡️ ${escapeHtml(getHissatsuDisplayName(result.blockerChoice.hissatsu))}`
+        : '🛡️ Bloqueo Normal';
+
+    this.container.innerHTML = `
+      <div class="duel-result-card duel-result-card--win" data-role="shot-block-result">
+        <div class="duel-result-matchup">
+          ${renderPixelPortraitHtml(blocker, 48, 'pixel-portrait-frame--home')}
+          <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(blocker.shortName)}: ${blockLabel}</span>
+          <span class="duel-choice-sep">intercepta a</span>
+          <span class="duel-choice-tag duel-choice-tag--away">${escapeHtml(shooter.shortName)}</span>
+          ${renderPixelPortraitHtml(shooter, 48, 'pixel-portrait-frame--away')}
+        </div>
+        <div class="duel-result-summary">${escapeHtml(result.summaryText)}</div>
+        ${renderUsageFeedbackHtml(usageResults)}
+      </div>
+    `;
+
+    this.timeoutId = window.setTimeout(() => {
+      this.close();
+      onDone();
+    }, durationMs);
+  }
+
   public openKeeperMenu(
     keeper: PlayerProfile,
     shooter: PlayerProfile,
@@ -367,6 +632,11 @@ export class DuelOverlay {
     this.clearTimers();
     this.container.classList.add('is-open');
 
+    const shotElement =
+      shooterChoice.isHissatsu && shooterChoice.hissatsu
+        ? shooterChoice.hissatsu.element
+        : shooter.element;
+
     const catchTechs = keeper.hissatsu.filter((tech) => tech.type === 'PARADA');
     const affordableCatches = getAffordableHissatsu(keeper, 'PARADA');
     const hasAffordableCatch = affordableCatches.length > 0;
@@ -375,7 +645,13 @@ export class DuelOverlay {
     const incomingShotLabel = formatShotChoiceLabel(shooterChoice, '⚽ Tiro Normal');
     const techListHtml = catchTechs
       .map((tech) =>
-        renderTechButtonHtml(tech, keeper.stats.pt >= tech.ptCost, 'data-keeper-tech-id'),
+        renderTechButtonHtml(
+          keeper,
+          tech,
+          keeper.stats.pt >= tech.ptCost,
+          'data-keeper-tech-id',
+          shotElement,
+        ),
       )
       .join('');
 
@@ -392,7 +668,10 @@ export class DuelOverlay {
           <div class="duel-actor-side">
             ${renderPixelPortraitHtml(keeper, 48, 'pixel-portrait-frame--home')}
             <div class="duel-actor-info">
-              <span class="duel-actor-name">${escapeHtml(keeper.shortName)} (POR)</span>
+              <div class="duel-actor-top">
+                <span class="duel-actor-name">${escapeHtml(keeper.shortName)} (POR)</span>
+                ${renderElementAdvantageBadge(keeper.element, shotElement, true)}
+              </div>
               <span class="duel-actor-sub">Def ${keeper.stats.defensa} · PT ${keeper.stats.pt}/${keeper.stats.maxPt}</span>
             </div>
           </div>
@@ -516,6 +795,316 @@ export class DuelOverlay {
       this.close();
       onDone();
     }, durationMs);
+  }
+
+  public showUserKickoffReadyBar(
+    onOpenBenchMenu: () => void,
+    onPlay: () => void,
+  ): void {
+    this.clearTimers();
+    this.container.classList.add('is-open');
+
+    this.container.innerHTML = `
+      <div class="duel-dock" data-role="user-kickoff-pause">
+        <div class="duel-counter-actions">
+          <button type="button" class="duel-btn duel-btn--side" data-action="KICKOFF_MENU">
+            <span class="duel-btn-label">🔄 Cambios / Menú</span>
+          </button>
+          <button type="button" class="duel-btn duel-btn--tech" data-action="KICKOFF_PLAY">
+            <span class="duel-btn-label">▶ Jugar</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    this.container
+      .querySelector<HTMLButtonElement>('[data-action="KICKOFF_MENU"]')
+      ?.addEventListener('click', () => onOpenBenchMenu());
+    this.container
+      .querySelector<HTMLButtonElement>('[data-action="KICKOFF_PLAY"]')
+      ?.addEventListener('click', () => {
+        this.close();
+        onPlay();
+      });
+  }
+
+  public showHalftimeScreen(
+    homeName: string,
+    awayName: string,
+    homeScore: number,
+    awayScore: number,
+    onOpenBench: () => void,
+    onStartSecondHalf: () => void,
+    onReturnToMenu?: () => void,
+  ): void {
+    this.clearTimers();
+    this.container.classList.add('is-open');
+
+    this.container.innerHTML = `
+      <div class="duel-phase-card" data-role="halftime-screen">
+        <div class="duel-goal-kicker">FIN DE LA 1ª PARTE</div>
+        <div class="duel-phase-title">DESCANSO</div>
+        <div class="duel-goal-scoreboard">
+          <div class="duel-goal-team duel-goal-team--home">
+            <span class="duel-goal-team-name">${escapeHtml(homeName)}</span>
+            <span class="duel-goal-score-num">${homeScore}</span>
+          </div>
+          <span class="duel-goal-dash">-</span>
+          <div class="duel-goal-team duel-goal-team--away">
+            <span class="duel-goal-score-num">${awayScore}</span>
+            <span class="duel-goal-team-name">${escapeHtml(awayName)}</span>
+          </div>
+        </div>
+        <div class="duel-phase-hint">Revisa el PE de tus titulares y haz cambios desde el banquillo antes de la 2ª parte.</div>
+        <div class="duel-counter-actions">
+          <button type="button" class="duel-btn duel-btn--side" data-action="HALFTIME_BENCH">
+            <span class="duel-btn-label">🔄 Cambios (Banquillo)</span>
+          </button>
+          <button type="button" class="duel-btn duel-btn--tech" data-action="HALFTIME_NEXT">
+            <span class="duel-btn-label">▶ Comenzar 2ª Parte</span>
+          </button>
+        </div>
+        ${
+          onReturnToMenu
+            ? '<button type="button" class="duel-link-btn" data-action="PHASE_TO_MENU">← Volver al Menú Principal</button>'
+            : ''
+        }
+      </div>
+    `;
+
+    this.container
+      .querySelector<HTMLButtonElement>('[data-action="HALFTIME_BENCH"]')
+      ?.addEventListener('click', () => onOpenBench());
+    this.container
+      .querySelector<HTMLButtonElement>('[data-action="HALFTIME_NEXT"]')
+      ?.addEventListener('click', () => {
+        this.close();
+        onStartSecondHalf();
+      });
+    if (onReturnToMenu) {
+      this.container
+        .querySelector<HTMLButtonElement>('[data-action="PHASE_TO_MENU"]')
+        ?.addEventListener('click', () => {
+          this.close();
+          onReturnToMenu();
+        });
+    }
+  }
+
+  public showFullTimeScreen(
+    homeName: string,
+    awayName: string,
+    homeScore: number,
+    awayScore: number,
+    onRematch: () => void,
+    options: { readonly rewardPoints?: number; readonly onReturnToMenu?: () => void } = {},
+  ): void {
+    this.clearTimers();
+    this.container.classList.add('is-open');
+
+    const verdict =
+      homeScore > awayScore
+        ? `¡VICTORIA DE ${homeName}!`
+        : awayScore > homeScore
+          ? `VICTORIA DE ${awayName}`
+          : '¡EMPATE FINAL!';
+    const rewardHtml =
+      typeof options.rewardPoints === 'number' && options.rewardPoints > 0
+        ? `<div class="duel-reward-pill">🏋️ +${options.rewardPoints} pts de Entrenamiento ganados</div>`
+        : '';
+
+    this.container.innerHTML = `
+      <div class="duel-phase-card duel-phase-card--final" data-role="fulltime-screen">
+        <div class="duel-goal-kicker">FINAL DEL PARTIDO</div>
+        <div class="duel-phase-title">${escapeHtml(verdict)}</div>
+        <div class="duel-goal-scoreboard">
+          <div class="duel-goal-team duel-goal-team--home ${homeScore > awayScore ? 'is-scorer' : ''}">
+            <span class="duel-goal-team-name">${escapeHtml(homeName)}</span>
+            <span class="duel-goal-score-num">${homeScore}</span>
+          </div>
+          <span class="duel-goal-dash">-</span>
+          <div class="duel-goal-team duel-goal-team--away ${awayScore > homeScore ? 'is-scorer' : ''}">
+            <span class="duel-goal-score-num">${awayScore}</span>
+            <span class="duel-goal-team-name">${escapeHtml(awayName)}</span>
+          </div>
+        </div>
+        ${rewardHtml}
+        <div class="duel-phase-hint">Los usos y evoluciones de tus supertécnicas se han guardado automáticamente.</div>
+        <div class="duel-counter-actions">
+          <button type="button" class="duel-btn duel-btn--tech" data-action="FULLTIME_REMATCH">
+            <span class="duel-btn-label">🔁 Jugar revancha</span>
+          </button>
+          ${
+            options.onReturnToMenu
+              ? `
+                <button type="button" class="duel-btn duel-btn--side" data-action="FULLTIME_MENU">
+                  <span class="duel-btn-label">🏠 Menú Principal</span>
+                </button>
+              `
+              : ''
+          }
+        </div>
+      </div>
+    `;
+
+    this.container
+      .querySelector<HTMLButtonElement>('[data-action="FULLTIME_REMATCH"]')
+      ?.addEventListener('click', () => {
+        this.close();
+        onRematch();
+      });
+    if (options.onReturnToMenu) {
+      this.container
+        .querySelector<HTMLButtonElement>('[data-action="FULLTIME_MENU"]')
+        ?.addEventListener('click', () => {
+          this.close();
+          options.onReturnToMenu?.();
+        });
+    }
+  }
+
+  public openBenchModal(
+    getStarters: () => readonly PlayerProfile[],
+    getBench: () => readonly PlayerProfile[],
+    options: BenchModalOptions,
+    onSwap: (starterIndex: number, benchIndex: number) => void,
+    onClose: () => void,
+  ): void {
+    this.clearTimers();
+    this.container.classList.add('is-open');
+
+    let selectedStarterIdx: number | null = null;
+    let selectedBenchIdx: number | null = null;
+    let feedbackText = 'Selecciona un titular y un suplente para realizar el cambio.';
+
+    const renderRow = (
+      profile: PlayerProfile,
+      index: number,
+      listKind: 'starter' | 'bench',
+      isSelected: boolean,
+    ): string => {
+      const elMeta = ELEMENT_LABELS[profile.element];
+      const { stats } = profile;
+      const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
+      const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
+      const tired = pePct < 45;
+      return `
+        <button
+          type="button"
+          class="bench-player-row ${isSelected ? 'is-selected' : ''} ${tired ? 'is-tired' : ''}"
+          data-bench-kind="${listKind}"
+          data-bench-idx="${index}"
+        >
+          ${renderPixelPortraitHtml(profile, 48, 'pixel-portrait-frame--home')}
+          <div class="bench-player-info">
+            <div class="bench-player-head">
+              <span class="bench-role-pill">${profile.role}</span>
+              <span class="bench-player-name">${escapeHtml(profile.shortName)}</span>
+              <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+              ${tired ? '<span class="hud-tired-pill">Cansado</span>' : ''}
+            </div>
+            <div class="bench-player-bars">
+              <span class="bench-bar-item">PE ${stats.pe}/${stats.maxPe}</span>
+              <span class="hud-bar-track bench-bar-track">
+                <span class="hud-bar-fill ${tired ? 'hud-bar-fill--tired' : 'hud-bar-fill--pe'}" style="width:${pePct}%"></span>
+              </span>
+              <span class="bench-bar-item">PT ${stats.pt}/${stats.maxPt}</span>
+              <span class="hud-bar-track bench-bar-track">
+                <span class="hud-bar-fill hud-bar-fill--pt" style="width:${ptPct}%"></span>
+              </span>
+            </div>
+          </div>
+        </button>
+      `;
+    };
+
+    const render = (): void => {
+      const starters = getStarters();
+      const bench = getBench();
+
+      this.container.innerHTML = `
+        <div class="bench-modal" data-role="bench-modal">
+          <div class="bench-modal-header">
+            <div>
+              <div class="bench-modal-title">${escapeHtml(options.title)}</div>
+              <div class="bench-modal-sub">${escapeHtml(options.subtitle)}</div>
+            </div>
+            <div class="bench-header-actions">
+              ${
+                options.onReturnToMenu
+                  ? '<button type="button" class="duel-btn duel-btn--pass bench-menu-btn" data-action="BENCH_TO_MENU"><span class="duel-btn-label">🏠 Menú</span></button>'
+                  : ''
+              }
+              <button type="button" class="duel-btn duel-btn--tech bench-resume-btn" data-action="BENCH_CLOSE">
+                <span class="duel-btn-label">${escapeHtml(options.resumeLabel)}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="bench-feedback" data-role="bench-feedback">${escapeHtml(feedbackText)}</div>
+
+          <div class="bench-columns">
+            <div class="bench-col">
+              <div class="bench-col-title">Titulares en el campo (${starters.length})</div>
+              <div class="bench-list">
+                ${starters.map((p, idx) => renderRow(p, idx, 'starter', selectedStarterIdx === idx)).join('')}
+              </div>
+            </div>
+
+            <div class="bench-col">
+              <div class="bench-col-title">Banquillo (${bench.length} suplentes)</div>
+              <div class="bench-list">
+                ${bench.map((p, idx) => renderRow(p, idx, 'bench', selectedBenchIdx === idx)).join('')}
+              </div>
+            </div>
+          </div>
+        </div>
+      `;
+
+      this.container
+        .querySelector<HTMLButtonElement>('[data-action="BENCH_CLOSE"]')
+        ?.addEventListener('click', () => {
+          this.close();
+          onClose();
+        });
+      if (options.onReturnToMenu) {
+        this.container
+          .querySelector<HTMLButtonElement>('[data-action="BENCH_TO_MENU"]')
+          ?.addEventListener('click', () => {
+            this.close();
+            options.onReturnToMenu?.();
+          });
+      }
+
+      const buttons = this.container.querySelectorAll<HTMLButtonElement>('[data-bench-kind]');
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const kind = btn.dataset.benchKind;
+          const idx = Number(btn.dataset.benchIdx);
+          if (!Number.isInteger(idx)) {
+            return;
+          }
+
+          if (kind === 'starter') {
+            selectedStarterIdx = selectedStarterIdx === idx ? null : idx;
+          } else {
+            selectedBenchIdx = selectedBenchIdx === idx ? null : idx;
+          }
+
+          if (selectedStarterIdx !== null && selectedBenchIdx !== null) {
+            const outName = getStarters()[selectedStarterIdx]?.shortName ?? 'Titular';
+            const inName = getBench()[selectedBenchIdx]?.shortName ?? 'Suplente';
+            onSwap(selectedStarterIdx, selectedBenchIdx);
+            feedbackText = `✅ Cambio realizado: entra ${inName} por ${outName}.`;
+            selectedStarterIdx = null;
+            selectedBenchIdx = null;
+          }
+          render();
+        });
+      });
+    };
+
+    render();
   }
 
   public openCounterWindow(
@@ -690,7 +1279,7 @@ export class DuelOverlay {
     `;
 
     const hasEvolution = usageResults.some((item) => item.evolved);
-    const displayTime = hasEvolution ? Math.max(durationMs, 3100) : durationMs;
+    const displayTime = hasEvolution ? Math.max(durationMs, 3000) : durationMs;
 
     this.timeoutId = window.setTimeout(() => {
       this.close();
@@ -746,7 +1335,7 @@ export class DuelOverlay {
     `;
 
     const hasEvolution = usageResults.some((item) => item.evolved);
-    const displayTime = hasEvolution ? Math.max(durationMs, 3100) : durationMs;
+    const displayTime = hasEvolution ? Math.max(durationMs, 3000) : durationMs;
 
     this.timeoutId = window.setTimeout(() => {
       this.close();

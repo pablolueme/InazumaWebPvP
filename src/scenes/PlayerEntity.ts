@@ -89,6 +89,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   private isSelected = false;
   private animTime = 0;
   private walkPhase = 0;
+  private peDrainAccumulator = 0;
   private lastDirection: SpriteDirection;
   private currentAnimKey: string | null = null;
 
@@ -258,6 +259,27 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     return this.chibiSprite !== null;
   }
 
+  /**
+   * Factor real de velocidad según fatiga por PE:
+   * - >= 50% PE: 100% de velocidad
+   * - < 50% PE: decae progresivamente hasta el 55% con PE agotado
+   */
+  public getFatigueSpeedFactor(): number {
+    const { pe, maxPe } = this.profile.stats;
+    if (maxPe <= 0) {
+      return 1;
+    }
+    const ratio = clamp(pe / maxPe, 0, 1);
+    if (ratio >= 0.5) {
+      return 1;
+    }
+    return 0.55 + ratio * 0.9;
+  }
+
+  public getEffectiveMoveSpeed(): number {
+    return this.moveSpeed * this.getFatigueSpeedFactor();
+  }
+
   public updateEntity(
     deltaSeconds: number,
     bounds: RectBounds,
@@ -303,12 +325,14 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       return false;
     }
 
+    const fatigueFactor = this.getFatigueSpeedFactor();
     let moved = false;
-    let speedFactorForAnim = 1;
+    let movedOnManualPath = false;
+    let speedFactorForAnim = fatigueFactor;
 
     if (this.manualPath.length > 0) {
-      // Ruta manual trazada por el usuario a velocidad normal (100%)
-      let remainingStep = this.moveSpeed * deltaSeconds;
+      // Ruta manual afectada por el cansancio real de PE
+      let remainingStep = this.moveSpeed * fatigueFactor * deltaSeconds;
       while (this.manualPath.length > 0 && remainingStep > 0) {
         const target = this.manualPath[0];
         const dist = distanceBetween({ x: this.x, y: this.y }, target);
@@ -333,19 +357,32 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
         }
 
         moved = true;
+        movedOnManualPath = true;
       }
     } else if (autoTarget !== null && autoTarget.speedPxPerSec > 0) {
-      // Movimiento automático pausado (35 px/s portador, 28 px/s apoyo)
+      // Movimiento automático también afectado por la fatiga de PE
       const dist = distanceBetween({ x: this.x, y: this.y }, autoTarget);
       if (dist > 8) {
-        const step = Math.min(dist, autoTarget.speedPxPerSec * deltaSeconds);
+        const effectiveAutoSpeed = autoTarget.speedPxPerSec * fatigueFactor;
+        const step = Math.min(dist, effectiveAutoSpeed * deltaSeconds);
         const dirX = (autoTarget.x - this.x) / dist;
         const dirY = (autoTarget.y - this.y) / dist;
         this.facingX = dirX;
         this.facingY = dirY;
         this.setPosition(this.x + dirX * step, this.y + dirY * step);
-        speedFactorForAnim = Math.max(0.35, autoTarget.speedPxPerSec / this.moveSpeed);
+        speedFactorForAnim = Math.max(0.35, effectiveAutoSpeed / this.moveSpeed);
         moved = true;
+      }
+    }
+
+    // Desgaste progresivo de PE al correr (más notable al esprintar en rutas manuales)
+    if (moved && this.role !== 'POR' && this.profile.stats.pe > 0) {
+      const drainPerSec = movedOnManualPath ? 1.8 : 0.45;
+      this.peDrainAccumulator += drainPerSec * deltaSeconds;
+      if (this.peDrainAccumulator >= 1) {
+        const loss = Math.floor(this.peDrainAccumulator);
+        this.peDrainAccumulator -= loss;
+        this.profile.stats.pe = Math.max(0, this.profile.stats.pe - loss);
       }
     }
 

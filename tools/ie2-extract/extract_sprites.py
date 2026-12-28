@@ -128,6 +128,23 @@ DEFAULT_PRESET_TARGETS: Sequence[Tuple[int, str]] = (
     (1460, "away"),  # DEL Claude Beacons / Torch
     (1471, "away"),  # DEL Bryce Whitingale / Gazelle
     (1461, "away"),  # DEL Neppten
+    # Banquillo Equilibrado - Raimon (home, 5 suplentes)
+    (15, "home"),    # POR Silvia Woods
+    (4, "home"),     # DEF Jim Wraith
+    (9, "home"),     # DEL Maxwell Carson
+    (12, "home"),    # DEL William Glass
+    (1582, "home"),  # DEL Shadow Cimmerian
+    # Banquillo Equilibrado - Selección (away, 5 suplentes adicionales)
+    (1539, "away"),  # MC Sue Sparrow
+    # Banquillo Top / Roto - All-Stars (home, 5 suplentes adicionales)
+    (1580, "home"),  # POR Thomas Feldt
+    (1585, "home"),  # MC Steve Grim
+    (1588, "home"),  # MC Maxwell Carson
+    # Banquillo Top / Roto - Caos IX (away, 5 suplentes adicionales)
+    (1396, "away"),  # POR Nero
+    (1581, "away"),  # DEF Malcolm Night
+    (1584, "away"),  # MC Tod Ironside
+    (1542, "away"),  # DEL David Samford
 )
 
 
