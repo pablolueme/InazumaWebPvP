@@ -394,7 +394,7 @@ export class TopScreenHud {
             type="button"
             class="field-float-btn field-float-btn--tactic"
             data-role="tactical-slow-btn"
-            title="Cámara lenta táctica 0.2× (máx. 5s seguidos · recarga 15s · Tab / C o arrastrar ruta)"
+            title="Cámara lenta táctica 0.2× solo manual (máx. 5s seguidos · recarga 15s · Tab / C)"
           >
             <span class="tactic-btn-label" data-role="tactical-slow-label">⏱ Táctica</span>
             <span class="tactic-btn-bar-track">
@@ -621,7 +621,7 @@ export class TopScreenHud {
       );
     } else if (state.active) {
       const secText = Math.max(0, state.remainingSec).toFixed(1);
-      label = state.isAuto ? `⏱ Ruta ${secText}s` : `⏱ ${secText}s`;
+      label = `⏱ ${secText}s`;
       barPct = Math.max(0, Math.min(100, (state.remainingSec / Math.max(0.1, state.maxSec)) * 100));
     } else if (state.remainingSec < state.maxSec - 0.08) {
       label = `⏱ Táctica ${state.remainingSec.toFixed(1)}s`;
@@ -693,7 +693,7 @@ export class TopScreenHud {
   public setLongShotButton(
     available: boolean,
     techName?: string,
-    mode: 'long' | 'area' = 'long',
+    mode: 'long' | 'area' | 'clear' = 'long',
   ): void {
     this.longShotBtn.hidden = !available;
     this.longShotBtn.disabled = !available;
@@ -703,7 +703,12 @@ export class TopScreenHud {
       return;
     }
 
-    if (mode === 'area') {
+    if (mode === 'clear') {
+      this.longShotBtn.innerHTML = `<span class="field-shot-main">🦶 DESPEJAR</span><span class="field-shot-sub">${
+        techName ? escapeHtml(techName) : 'Zona neutra'
+      }</span>`;
+      this.longShotBtn.title = 'Despeje largo automático hacia campo contrario';
+    } else if (mode === 'area') {
       this.longShotBtn.innerHTML = `<span class="field-shot-main">🔥 TIRAR</span><span class="field-shot-sub">${
         techName ? escapeHtml(techName) : 'En área'
       }</span>`;

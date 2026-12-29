@@ -88,6 +88,9 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   private readonly selectionArrow: Phaser.GameObjects.Graphics;
   private readonly fatigueIndicator: Phaser.GameObjects.Graphics;
   private readonly stunIndicator: Phaser.GameObjects.Container;
+  private readonly keeperTimerContainer: Phaser.GameObjects.Container;
+  private readonly keeperTimerBar: Phaser.GameObjects.Graphics;
+  private readonly keeperTimerText: Phaser.GameObjects.Text;
 
   private manualPath: Vec2[] = [];
   private isSelected = false;
@@ -238,6 +241,22 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     this.stunIndicator.add([starA, starB, starC]);
     this.stunIndicator.setVisible(false);
 
+    // Barra y contador compacto anti-camping sobre el portero (6s máx. reteniendo balón)
+    this.keeperTimerContainer = scene.add.container(0, headTopY - 20);
+    this.keeperTimerBar = scene.add.graphics();
+    this.keeperTimerText = scene.add
+      .text(0, -10, '6.0s', {
+        fontFamily: 'Segoe UI, sans-serif',
+        fontSize: '10px',
+        fontStyle: 'bold',
+        color: '#e0f2fe',
+        stroke: '#090d16',
+        strokeThickness: 3,
+      })
+      .setOrigin(0.5, 0.5);
+    this.keeperTimerContainer.add([this.keeperTimerBar, this.keeperTimerText]);
+    this.keeperTimerContainer.setVisible(false);
+
     this.add([
       shadow,
       this.longShotAura,
@@ -251,6 +270,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       this.fatigueIndicator,
       this.selectionArrow,
       this.stunIndicator,
+      this.keeperTimerContainer,
     ]);
     this.setSize(36, 46);
     this.setScale(this.chibiSprite ? 0.94 : 0.76);
@@ -298,6 +318,34 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   public setHasLongShotAura(active: boolean): void {
     this.hasLongShotAura = active;
     this.longShotAura.setVisible(active);
+  }
+
+  public setKeeperHoldTimer(remainingSec: number | null, maxSec = 6.0): void {
+    if (remainingSec === null || remainingSec <= 0) {
+      this.keeperTimerContainer.setVisible(false);
+      return;
+    }
+    const clamped = clamp(remainingSec, 0, maxSec);
+    const ratio = maxSec > 0 ? clamped / maxSec : 0;
+    const barW = 34;
+    const barH = 5;
+    const fillColor = ratio <= 0.25 ? 0xef4444 : ratio <= 0.5 ? 0xfacc15 : 0x38bdf8;
+    const textColor = ratio <= 0.25 ? '#fecaca' : ratio <= 0.5 ? '#fef08a' : '#e0f2fe';
+
+    this.keeperTimerContainer.setVisible(true);
+    this.keeperTimerBar.clear();
+    this.keeperTimerBar.fillStyle(0x090d16, 0.85);
+    this.keeperTimerBar.fillRoundedRect(-barW / 2 - 1, -barH / 2 - 1, barW + 2, barH + 2, 3);
+    this.keeperTimerBar.fillStyle(fillColor, 1);
+    this.keeperTimerBar.fillRoundedRect(
+      -barW / 2,
+      -barH / 2,
+      Math.max(2, barW * ratio),
+      barH,
+      2,
+    );
+    this.keeperTimerText.setColor(textColor);
+    this.keeperTimerText.setText(`🧤 ${clamped.toFixed(1)}s`);
   }
 
   public setManualPath(points: Vec2[]): void {

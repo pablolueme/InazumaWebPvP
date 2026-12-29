@@ -98,6 +98,39 @@ export const PLAYABLE_BOUNDS: RectBounds = {
   maxY: VERTICAL_PITCH.fieldY + VERTICAL_PITCH.fieldHeight - 18,
 };
 
+const PENALTY_HALF_W = VERTICAL_PITCH.penaltyAreaWidth / 2;
+const PITCH_CENTER_X = VERTICAL_PITCH.fieldX + VERTICAL_PITCH.fieldWidth / 2;
+const PITCH_TOP_Y = VERTICAL_PITCH.fieldY;
+const PITCH_BOTTOM_Y = VERTICAL_PITCH.fieldY + VERTICAL_PITCH.fieldHeight;
+
+/** Límites internos del área grande propia (azul, portería inferior) para el movimiento del POR */
+export const BLUE_PENALTY_BOUNDS: RectBounds = {
+  minX: PITCH_CENTER_X - PENALTY_HALF_W + 16,
+  maxX: PITCH_CENTER_X + PENALTY_HALF_W - 16,
+  minY: PITCH_BOTTOM_Y - VERTICAL_PITCH.penaltyAreaDepth + 16,
+  maxY: PITCH_BOTTOM_Y - 20,
+};
+
+/** Límites internos del área grande rival (rojo, portería superior) para el movimiento del POR */
+export const RED_PENALTY_BOUNDS: RectBounds = {
+  minX: PITCH_CENTER_X - PENALTY_HALF_W + 16,
+  maxX: PITCH_CENTER_X + PENALTY_HALF_W - 16,
+  minY: PITCH_TOP_Y + 20,
+  maxY: PITCH_TOP_Y + VERTICAL_PITCH.penaltyAreaDepth - 16,
+};
+
+export function isPointInPenaltyArea(point: Vec2, team: TeamId, margin = 0): boolean {
+  const minX = PITCH_CENTER_X - PENALTY_HALF_W - margin;
+  const maxX = PITCH_CENTER_X + PENALTY_HALF_W + margin;
+  if (point.x < minX || point.x > maxX) {
+    return false;
+  }
+  if (team === 'player') {
+    return point.y >= PITCH_BOTTOM_Y - VERTICAL_PITCH.penaltyAreaDepth - margin && point.y <= PITCH_BOTTOM_Y + margin;
+  }
+  return point.y >= PITCH_TOP_Y - margin && point.y <= PITCH_TOP_Y + VERTICAL_PITCH.penaltyAreaDepth + margin;
+}
+
 export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }

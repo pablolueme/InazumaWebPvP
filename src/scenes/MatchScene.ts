@@ -26,12 +26,15 @@ import type {
 import { defaultHissatsuProgress } from '../core/hissatsuProgress';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import {
+  BLUE_PENALTY_BOUNDS,
   PLAYABLE_BOUNDS,
+  RED_PENALTY_BOUNDS,
   VERTICAL_PITCH,
   clamp,
   clampPoint,
   distanceBetween,
   getHalfDurationSeconds,
+  isPointInPenaltyArea,
   loadMatchDurationMode,
   sanitizeRouteFromOrigin,
   saveMatchDurationMode,
@@ -92,10 +95,13 @@ const PATH_SAMPLE_DISTANCE = 14;
 const GOAL_CLICK_MARGIN = 35;
 
 const MAX_PASS_RANGE = 265;
+const GK_MAX_PASS_RANGE = 365;
 const PASS_MAGNET_RADIUS = 70;
 const BALL_PICKUP_RADIUS = 28;
 const BALL_FRICTION_RATE = 1.45;
-const GK_AUTO_PASS_DELAY_MS = 280;
+const GK_HOLD_MAX_SEC = 6.0;
+const RIVAL_GK_PASS_DELAY_MS = 950;
+const GK_SWEEP_SPEED_PX = 112;
 
 // Velocidades automáticas equilibradas para el campo compacto 1120x1560
 const AUTO_ADVANCE_SPEED_PX = 38;
@@ -174,6 +180,7 @@ export class MatchScene extends Phaser.Scene {
   private intendedPassReceiver: PlayerEntity | null = null;
   private passIgnoreUntil = 0;
   private gkPassScheduledAt: number | null = null;
+  private gkHoldRemainingSec: number | null = null;
   private rivalAiCooldownUntil = 0;
   private aiLiveSubCheckAt = 0;
   private aiSubsUsed = 0;
@@ -384,9 +391,12 @@ export class MatchScene extends Phaser.Scene {
         !this.isMatchReady ||
         this.isDuelActive ||
         !this.ballCarrier ||
-        this.ballCarrier.team !== 'player' ||
-        this.ballCarrier.role === 'POR'
+        this.ballCarrier.team !== 'player'
       ) {
+        return;
+      }
+      if (this.ballCarrier.role === 'POR') {
+        this.launchKeeperClearance(this.ballCarrier, this.time.now, 'manual');
         return;
       }
       const distToGoal = distanceBetween(
@@ -683,6 +693,9 @@ export class MatchScene extends Phaser.Scene {
     this.lastPasser = null;
     this.intendedPassReceiver = null;
     this.gkPassScheduledAt = null;
+    this.gkHoldRemainingSec = null;
+    this.blueKeeper?.setKeeperHoldTimer(null);
+    this.redKeeper?.setKeeperHoldTimer(null);
     this.rivalAiCooldownUntil = 0;
     this.participatedBlueRomIds.clear();
     for (const bp of setup.blueSquad) {
@@ -736,7 +749,7 @@ export class MatchScene extends Phaser.Scene {
       return;
     }
     this.tacticalSlowManual = !this.tacticalSlowManual;
-    this.syncTacticalSlowHud(this.tacticalSlowManual || this.aimMode === 'route', false);
+    this.syncTacticalSlowHud(this.tacticalSlowManual, false);
   }
 
   private syncTacticalSlowHud(active: boolean, isAuto: boolean): void {
@@ -783,16 +796,15 @@ export class MatchScene extends Phaser.Scene {
       return;
     }
 
-    // Cámara lenta táctica (0.2x): máx. 5s seguidos + cooldown de 15s; si se agota trazando ruta, vuelve a 1.0x suavemente sin cancelar el trazado
+    // Cámara lenta táctica (0.2x) estrictamente MANUAL (botón ⏱ Táctica o Tab / C): máx. 5s seguidos + cooldown de 15s
     let slowActive = false;
-    const autoSlow = this.aimMode === 'route';
     if (this.tacticalSlowCooldownSec > 0) {
       this.tacticalSlowManual = false;
       this.tacticalSlowCooldownSec = Math.max(0, this.tacticalSlowCooldownSec - rawDeltaSeconds);
       if (this.tacticalSlowCooldownSec === 0) {
         this.tacticalSlowRemainingSec = TACTICAL_SLOW_MAX_SEC;
       }
-    } else if (this.tacticalSlowManual || autoSlow) {
+    } else if (this.tacticalSlowManual) {
       slowActive = true;
       this.tacticalSlowRemainingSec = Math.max(0, this.tacticalSlowRemainingSec - rawDeltaSeconds);
       if (this.tacticalSlowRemainingSec <= 0) {
@@ -824,11 +836,11 @@ export class MatchScene extends Phaser.Scene {
       this.tacticalSlowScale = 1.0;
     }
 
-    this.syncTacticalSlowHud(slowActive, autoSlow && !this.tacticalSlowManual);
+    this.syncTacticalSlowHud(slowActive, false);
     const deltaSeconds = rawDeltaSeconds * this.tacticalSlowScale;
 
-    // Si un portero tiene el balón, ejecuta su pase automático tras 280ms
-    this.updateGoalkeeperAutoPass(now);
+    // Gestión del portero con balón (contador anti-camping de 6s, despeje automático y pase de la IA)
+    this.updateGoalkeeperPossession(rawDeltaSeconds, now);
 
     // IA táctica del equipo rival con balón (pases a desmarcados y tiros a puerta/lejanos)
     this.updateRivalBallAi(now);
@@ -862,13 +874,13 @@ export class MatchScene extends Phaser.Scene {
     // Actualizar equipo azul (11 jugadores con basculación en bloque)
     let carrierMoved = false;
     for (const blue of this.bluePlayers) {
-      const bounds = blue.role === 'POR' ? BLUE_GK_BOUNDS : PLAYABLE_BOUNDS;
-      if (blue.role === 'POR') {
+      const bounds = blue.role === 'POR' ? BLUE_PENALTY_BOUNDS : PLAYABLE_BOUNDS;
+      if (blue.role === 'POR' && this.ballCarrier !== blue) {
         blue.clearManualPath();
       }
       const autoTarget = blue.hasManualPath()
         ? null
-        : this.computeBlueAutoTarget(blue, blueLooseBallChaser);
+        : this.computeBlueAutoTarget(blue, blueLooseBallChaser, now);
       const moved = blue.updateEntity(deltaSeconds, bounds, now, autoTarget);
       if (this.ballCarrier === blue) {
         carrierMoved = moved;
@@ -879,7 +891,7 @@ export class MatchScene extends Phaser.Scene {
 
     // Actualizar equipo rojo (11 jugadores con IA adaptativa y desmarques)
     for (const red of this.redPlayers) {
-      const bounds = red.role === 'POR' ? RED_GK_BOUNDS : PLAYABLE_BOUNDS;
+      const bounds = red.role === 'POR' ? RED_PENALTY_BOUNDS : PLAYABLE_BOUNDS;
       if (red.role === 'POR') {
         red.clearManualPath();
       }
@@ -936,21 +948,24 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private syncLongShotHudState(): void {
-    // Ocultar siempre salvo cuando se cumplen las 4 condiciones:
-    // (a) posesión azul, (b) partido activo sin duelo ni cinemática, (c) portador de campo, (d) técnica real pagable
+    // Ocultar siempre salvo cuando hay posesión azul sin duelo ni cinemática
     if (
       !this.isMatchReady ||
       this.isDuelActive ||
       this.cutsceneOverlay?.isActive() ||
       !this.ballCarrier ||
-      this.ballCarrier.team !== 'player' ||
-      this.ballCarrier.role === 'POR'
+      this.ballCarrier.team !== 'player'
     ) {
       this.topHud?.setLongShotButton(false);
       return;
     }
 
     const carrier = this.ballCarrier;
+    if (carrier.role === 'POR') {
+      const rem = this.gkHoldRemainingSec ?? GK_HOLD_MAX_SEC;
+      this.topHud?.setLongShotButton(true, `Largo · ${rem.toFixed(1)}s`, 'clear');
+      return;
+    }
     const distToGoal = distanceBetween(
       { x: carrier.x, y: carrier.y },
       { x: PITCH_CX, y: PITCH_TOP },
@@ -996,7 +1011,7 @@ export class MatchScene extends Phaser.Scene {
       p.setBallCarrierState(p === player);
     }
 
-    if (player.team === 'player' && player.role !== 'POR') {
+    if (player.team === 'player') {
       this.setSelectedPlayer(player);
     }
     if (player.team === 'rival') {
@@ -1005,9 +1020,23 @@ export class MatchScene extends Phaser.Scene {
 
     if (player.role === 'POR') {
       player.clearManualPath();
-      this.gkPassScheduledAt = now + GK_AUTO_PASS_DELAY_MS;
+      this.gkHoldRemainingSec = GK_HOLD_MAX_SEC;
+      this.blueKeeper?.setKeeperHoldTimer(player === this.blueKeeper ? GK_HOLD_MAX_SEC : null, GK_HOLD_MAX_SEC);
+      this.redKeeper?.setKeeperHoldTimer(player === this.redKeeper ? GK_HOLD_MAX_SEC : null, GK_HOLD_MAX_SEC);
+      // El portero azul queda bajo control manual (6s máx. en área); el portero IA distribuye tras una breve pausa
+      if (player.team === 'rival') {
+        this.gkPassScheduledAt = now + RIVAL_GK_PASS_DELAY_MS;
+      } else {
+        this.gkPassScheduledAt = null;
+        this.topHud?.setStatus(
+          `🧤 ${player.shortName} atrapa el balón (6s máx. en área): pasa a un compañero o despeja.`,
+        );
+      }
     } else {
       this.gkPassScheduledAt = null;
+      this.gkHoldRemainingSec = null;
+      this.blueKeeper?.setKeeperHoldTimer(null);
+      this.redKeeper?.setKeeperHoldTimer(null);
     }
 
     this.syncLongShotHudState();
@@ -1051,75 +1080,145 @@ export class MatchScene extends Phaser.Scene {
     return closest;
   }
 
-  private updateGoalkeeperAutoPass(now: number): void {
+  private updateGoalkeeperPossession(rawDeltaSeconds: number, now: number): void {
     if (!this.ballCarrier || this.ballCarrier.role !== 'POR') {
+      if (this.gkHoldRemainingSec !== null) {
+        this.gkHoldRemainingSec = null;
+        this.blueKeeper?.setKeeperHoldTimer(null);
+        this.redKeeper?.setKeeperHoldTimer(null);
+      }
       this.gkPassScheduledAt = null;
       return;
     }
 
-    if (this.gkPassScheduledAt === null) {
-      this.gkPassScheduledAt = now + GK_AUTO_PASS_DELAY_MS;
-      return;
-    }
-
-    if (now < this.gkPassScheduledAt) {
-      return;
-    }
-
     const keeper = this.ballCarrier;
-    const teammates = (keeper.team === 'player' ? this.bluePlayers : this.redPlayers).filter(
-      (p) => p !== keeper && p.role !== 'POR' && !p.isStunned(now),
-    );
-    const opponents = keeper.team === 'player' ? this.redPlayers : this.bluePlayers;
-
-    if (teammates.length === 0) {
-      return;
+    if (this.gkHoldRemainingSec === null) {
+      this.gkHoldRemainingSec = GK_HOLD_MAX_SEC;
     }
+    this.gkHoldRemainingSec = Math.max(0, this.gkHoldRemainingSec - rawDeltaSeconds);
+    keeper.setKeeperHoldTimer(this.gkHoldRemainingSec, GK_HOLD_MAX_SEC);
 
-    // Elegir al compañero de campo más cercano y mejor desmarcado
-    let bestMate = teammates[0];
-    let bestScore = Number.POSITIVE_INFINITY;
-
-    for (const mate of teammates) {
-      const distFromKeeper = distanceBetween({ x: keeper.x, y: keeper.y }, { x: mate.x, y: mate.y });
-      let minOpponentDist = Number.POSITIVE_INFINITY;
-      for (const opp of opponents) {
-        const d = distanceBetween({ x: mate.x, y: mate.y }, { x: opp.x, y: opp.y });
-        if (d < minOpponentDist) {
-          minOpponentDist = d;
+    // El portero rival (IA) busca pase limpio tras una breve pausa natural
+    if (keeper.team === 'rival' && this.gkPassScheduledAt !== null && now >= this.gkPassScheduledAt) {
+      const teammates = this.redPlayers.filter(
+        (p) => p !== keeper && p.role !== 'POR' && !p.isStunned(now),
+      );
+      if (teammates.length > 0) {
+        let bestMate = teammates[0];
+        let bestScore = Number.POSITIVE_INFINITY;
+        for (const mate of teammates) {
+          const distFromKeeper = distanceBetween({ x: keeper.x, y: keeper.y }, { x: mate.x, y: mate.y });
+          let minOpponentDist = Number.POSITIVE_INFINITY;
+          for (const opp of this.bluePlayers) {
+            const d = distanceBetween({ x: mate.x, y: mate.y }, { x: opp.x, y: opp.y });
+            if (d < minOpponentDist) {
+              minOpponentDist = d;
+            }
+          }
+          const score = distFromKeeper - Math.min(minOpponentDist, 260) * 0.7;
+          if (score < bestScore) {
+            bestScore = score;
+            bestMate = mate;
+          }
         }
-      }
-      // Preferir cercanía y bonificar espacio libre respecto a rivales
-      const score = distFromKeeper - Math.min(minOpponentDist, 260) * 0.7;
-      if (score < bestScore) {
-        bestScore = score;
-        bestMate = mate;
+
+        this.gkPassScheduledAt = null;
+        this.launchGroundPass(
+          keeper,
+          { x: bestMate.x, y: bestMate.y },
+          now,
+          true,
+          Math.max(GK_MAX_PASS_RANGE, 480),
+          bestMate,
+        );
+        return;
       }
     }
 
+    // Regla anti-camping: al expirar los 6s sin pasar, despeje largo automático a zona neutra
+    if (this.gkHoldRemainingSec <= 0) {
+      this.launchKeeperClearance(keeper, now, 'timeout');
+    }
+  }
+
+  private launchKeeperClearance(
+    keeper: PlayerEntity,
+    now: number,
+    reason: 'timeout' | 'manual',
+  ): void {
+    this.gkHoldRemainingSec = null;
     this.gkPassScheduledAt = null;
-    this.launchGroundPass(
-      keeper,
-      { x: bestMate.x, y: bestMate.y },
-      now,
-      true,
-      Math.max(MAX_PASS_RANGE, 480),
+    keeper.setKeeperHoldTimer(null);
+    keeper.clearManualPath();
+
+    const targetX = clamp(
+      PITCH_CX + (Math.random() - 0.5) * 280,
+      PITCH_LEFT + 115,
+      PITCH_RIGHT - 115,
+    );
+    const targetY = PITCH_CY + (keeper.team === 'player' ? -35 : 35);
+    const dx = targetX - this.ball.x;
+    const dy = targetY - this.ball.y;
+    const rawDist = Math.max(120, Math.hypot(dx, dy));
+    const dirX = dx / rawDist;
+    const dirY = dy / rawDist;
+
+    keeper.facingX = dirX;
+    keeper.facingY = dirY;
+
+    const clearanceDist = clamp(rawDist, 420, 620);
+    const clearanceSpeed = clamp(clearanceDist * BALL_FRICTION_RATE + 140, 520, 760);
+
+    this.ballVx = dirX * clearanceSpeed;
+    this.ballVy = dirY * clearanceSpeed;
+    this.passArcStartPos = { x: this.ball.x, y: this.ball.y };
+    this.passArcTotalDist = clearanceDist;
+    this.passArcPeakHeight = 36;
+    this.ballCarrier = null;
+    for (const p of this.allPlayers) {
+      p.setBallCarrierState(false);
+    }
+    this.spawnDustBurst(keeper.x, keeper.y, 4);
+    audioManager.playSfx('shot_kick', 0.9);
+    this.lastPasser = keeper;
+    this.intendedPassReceiver = null;
+    this.passIgnoreUntil = now + 320;
+    this.syncLongShotHudState();
+
+    this.spawnPassTargetEffect({ x: targetX, y: targetY }, false, true);
+    this.topHud?.setStatus(
+      reason === 'timeout'
+        ? `⏱ Límite de 6s en área: despeje largo automático de ${keeper.shortName}.`
+        : `🦶 ${keeper.shortName} despeja el balón hacia campo contrario.`,
     );
   }
 
   private computeBlueAutoTarget(
     player: PlayerEntity,
     looseBallChaser: PlayerEntity | null,
+    now: number,
   ): AutoMoveTarget | null {
-    // Portero azul fijo dentro de su área pequeña y nunca avanza con el balón
+    // Portero azul: sale activamente a por balones sueltos/filtrados dentro de su área grande
     if (player.role === 'POR') {
       if (this.ballCarrier === player) {
         return null;
       }
+      if (
+        this.ballCarrier === null &&
+        !player.isStunned(now) &&
+        !(player === this.lastPasser && now < this.passIgnoreUntil) &&
+        isPointInPenaltyArea({ x: this.ball.x, y: this.ball.y }, 'player')
+      ) {
+        return {
+          x: clamp(this.ball.x, BLUE_PENALTY_BOUNDS.minX, BLUE_PENALTY_BOUNDS.maxX),
+          y: clamp(this.ball.y, BLUE_PENALTY_BOUNDS.minY, BLUE_PENALTY_BOUNDS.maxY),
+          speedPxPerSec: GK_SWEEP_SPEED_PX,
+        };
+      }
       return {
-        x: clamp(player.homeX + (this.ball.x - PITCH_CX) * 0.14, BLUE_GK_BOUNDS.minX, BLUE_GK_BOUNDS.maxX),
+        x: clamp(player.homeX + (this.ball.x - PITCH_CX) * 0.16, BLUE_GK_BOUNDS.minX, BLUE_GK_BOUNDS.maxX),
         y: clamp(player.homeY, BLUE_GK_BOUNDS.minY, BLUE_GK_BOUNDS.maxY),
-        speedPxPerSec: TEAMMATE_SUPPORT_SPEED_PX,
+        speedPxPerSec: TEAMMATE_CATCHUP_SPEED_PX,
       };
     }
 
@@ -1206,7 +1305,7 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private findPressingRival(now: number): PlayerEntity | null {
-    if (this.ballCarrier !== null && this.ballCarrier.team === 'rival') {
+    if (this.ballCarrier !== null && (this.ballCarrier.team === 'rival' || this.ballCarrier.role === 'POR')) {
       return null;
     }
 
@@ -1277,15 +1376,27 @@ export class MatchScene extends Phaser.Scene {
     const style = this.getRivalAiStyle();
     const stance = this.getRivalDynamicStance();
 
-    // Portero rival fijo dentro de su área pequeña y nunca avanza con el balón
+    // Portero rival: sale activamente a por balones sueltos/filtrados dentro de su área grande
     if (rival.role === 'POR') {
       if (this.ballCarrier === rival) {
         return null;
       }
+      if (
+        this.ballCarrier === null &&
+        !rival.isStunned(now) &&
+        !(rival === this.lastPasser && now < this.passIgnoreUntil) &&
+        isPointInPenaltyArea({ x: this.ball.x, y: this.ball.y }, 'rival')
+      ) {
+        return {
+          x: clamp(this.ball.x, RED_PENALTY_BOUNDS.minX, RED_PENALTY_BOUNDS.maxX),
+          y: clamp(this.ball.y, RED_PENALTY_BOUNDS.minY, RED_PENALTY_BOUNDS.maxY),
+          speedPxPerSec: GK_SWEEP_SPEED_PX,
+        };
+      }
       return {
-        x: clamp(rival.homeX + (this.ball.x - PITCH_CX) * 0.14, RED_GK_BOUNDS.minX, RED_GK_BOUNDS.maxX),
+        x: clamp(rival.homeX + (this.ball.x - PITCH_CX) * 0.16, RED_GK_BOUNDS.minX, RED_GK_BOUNDS.maxX),
         y: clamp(rival.homeY, RED_GK_BOUNDS.minY, RED_GK_BOUNDS.maxY),
-        speedPxPerSec: RIVAL_ZONE_SPEED_PX,
+        speedPxPerSec: RIVAL_CATCHUP_SPEED_PX,
       };
     }
 
@@ -3323,6 +3434,9 @@ export class MatchScene extends Phaser.Scene {
     this.lastPasser = null;
     this.intendedPassReceiver = null;
     this.gkPassScheduledAt = null;
+    this.gkHoldRemainingSec = null;
+    this.blueKeeper?.setKeeperHoldTimer(null);
+    this.redKeeper?.setKeeperHoldTimer(null);
     this.ball.setPosition(PITCH_CX, PITCH_CY);
 
     if (kickoffTeam === 'rival' && redKicker) {
@@ -3407,13 +3521,25 @@ export class MatchScene extends Phaser.Scene {
     }
   }
 
+  private getMovementBoundsForBlue(player: PlayerEntity): RectBounds {
+    return player.role === 'POR' ? BLUE_PENALTY_BOUNDS : PLAYABLE_BOUNDS;
+  }
+
+  private getMaxPassRangeForPlayer(player: PlayerEntity): number {
+    return player.role === 'POR' ? GK_MAX_PASS_RANGE : MAX_PASS_RANGE;
+  }
+
   private findBlueOutfieldPlayerNear(worldPoint: Vec2, maxRadius: number): PlayerEntity | null {
     const now = this.time.now;
     let closest: PlayerEntity | null = null;
     let closestDist = maxRadius;
 
     for (const blue of this.bluePlayers) {
-      if (blue.role === 'POR' || blue.isStunned(now)) {
+      if (blue.isStunned(now)) {
+        continue;
+      }
+      // Permitir seleccionar/trazar ruta al portero azul solo cuando tiene el balón (acotado al área)
+      if (blue.role === 'POR' && this.ballCarrier !== blue) {
         continue;
       }
       const dist = distanceBetween(worldPoint, { x: blue.x, y: blue.y });
@@ -3457,11 +3583,10 @@ export class MatchScene extends Phaser.Scene {
       const now = this.time.now;
       const worldPoint = getWorldPoint(pointer);
 
-      // 1. PRIORIDAD ABSOLUTA: Clic en la portería rival con posesión azul -> Duelo de Tiro
+      // 1. PRIORIDAD ABSOLUTA: Clic en la portería rival con posesión azul -> Duelo de Tiro (o despeje si es POR)
       if (
         this.ballCarrier &&
         this.ballCarrier.team === 'player' &&
-        this.ballCarrier.role !== 'POR' &&
         !this.ballCarrier.isStunned(now) &&
         this.isPointInRivalGoal(worldPoint)
       ) {
@@ -3470,27 +3595,30 @@ export class MatchScene extends Phaser.Scene {
         this.draftPath = [];
         this.routeDragLength = 0;
         this.passAimGraphics.clear();
-        this.startPlayerShotDuel(this.ballCarrier, this.redKeeper);
+        if (this.ballCarrier.role === 'POR') {
+          this.launchKeeperClearance(this.ballCarrier, now, 'manual');
+        } else {
+          this.startPlayerShotDuel(this.ballCarrier, this.redKeeper);
+        }
         return;
       }
 
-      // 2. Clic izquierdo sobre cualquier jugador azul de campo -> Seleccionar / trazar ruta
+      // 2. Clic izquierdo sobre cualquier jugador azul controlable (incluye POR con balón) -> Seleccionar / trazar ruta
       const clickedBlue = this.findBlueOutfieldPlayerNear(worldPoint, GRAB_PLAYER_RADIUS);
       if (clickedBlue) {
         this.aimMode = 'route';
         this.dragCandidatePlayer = clickedBlue;
         this.setSelectedPlayer(clickedBlue);
-        this.routeStartPointerWorld = clampPoint(worldPoint, PLAYABLE_BOUNDS);
+        this.routeStartPointerWorld = clampPoint(worldPoint, this.getMovementBoundsForBlue(clickedBlue));
         this.draftPath = [];
         this.routeDragLength = 0;
         return;
       }
 
-      // 3. Clic izquierdo en el césped con posesión azul (fuera del radio del portador) -> Pase
+      // 3. Clic izquierdo en el césped con posesión azul (incluye POR en su área) -> Pase
       if (
         this.ballCarrier &&
         this.ballCarrier.team === 'player' &&
-        this.ballCarrier.role !== 'POR' &&
         !this.ballCarrier.isStunned(now)
       ) {
         const distFromCarrier = distanceBetween(worldPoint, {
@@ -3547,7 +3675,8 @@ export class MatchScene extends Phaser.Scene {
       }
 
       if (this.aimMode === 'route' && this.dragCandidatePlayer) {
-        const clamped = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
+        const routeBounds = this.getMovementBoundsForBlue(this.dragCandidatePlayer);
+        const clamped = clampPoint(getWorldPoint(pointer), routeBounds);
         const playerOrigin: Vec2 = {
           x: this.dragCandidatePlayer.x,
           y: this.dragCandidatePlayer.y,
@@ -3614,9 +3743,10 @@ export class MatchScene extends Phaser.Scene {
       const now = this.time.now;
 
       if (currentMode === 'route' && routePlayer) {
+        const routeBounds = this.getMovementBoundsForBlue(routePlayer);
         const playerOrigin: Vec2 = { x: routePlayer.x, y: routePlayer.y };
         if (pointer) {
-          const clamped = clampPoint(getWorldPoint(pointer), PLAYABLE_BOUNDS);
+          const clamped = clampPoint(getWorldPoint(pointer), routeBounds);
           const dragDx = clamped.x - this.routeStartPointerWorld.x;
           const dragDy = clamped.y - this.routeStartPointerWorld.y;
           const dragDistFromStart = Math.hypot(dragDx, dragDy);
@@ -3672,14 +3802,17 @@ export class MatchScene extends Phaser.Scene {
         currentMode === 'pass' &&
         this.ballCarrier &&
         this.ballCarrier.team === 'player' &&
-        this.ballCarrier.role !== 'POR' &&
         !this.ballCarrier.isStunned(now)
       ) {
         const releaseWorld = pointer ? getWorldPoint(pointer) : this.passAimWorld;
 
         // Comprobar también al soltar si apuntó a la portería rival
         if (this.isPointInRivalGoal(releaseWorld)) {
-          this.startPlayerShotDuel(this.ballCarrier, this.redKeeper);
+          if (this.ballCarrier.role === 'POR') {
+            this.launchKeeperClearance(this.ballCarrier, now, 'manual');
+          } else {
+            this.startPlayerShotDuel(this.ballCarrier, this.redKeeper);
+          }
           return;
         }
 
@@ -3698,7 +3831,7 @@ export class MatchScene extends Phaser.Scene {
           resolved.point,
           now,
           resolved.snappedTeammate !== null,
-          MAX_PASS_RANGE,
+          this.getMaxPassRangeForPlayer(this.ballCarrier),
           resolved.snappedTeammate,
         );
       }
@@ -3778,6 +3911,12 @@ export class MatchScene extends Phaser.Scene {
     // Pases largos (>160px) toman un arco parabólico visible con sombra separada
     this.passArcPeakHeight = effectiveDist > 160 ? clamp((effectiveDist - 140) * 0.14, 10, 24) : 0;
     this.ballCarrier = null;
+    if (passer.role === 'POR') {
+      this.gkHoldRemainingSec = null;
+      this.gkPassScheduledAt = null;
+      passer.setKeeperHoldTimer(null);
+      passer.clearManualPath();
+    }
     for (const p of this.allPlayers) {
       p.setBallCarrierState(false);
     }
@@ -3828,8 +3967,10 @@ export class MatchScene extends Phaser.Scene {
     const canShowBluePass =
       !this.isDuelActive &&
       this.ballCarrier !== null &&
-      this.ballCarrier.team === 'player' &&
-      this.ballCarrier.role !== 'POR';
+      this.ballCarrier.team === 'player';
+    const activePassRange = this.ballCarrier
+      ? this.getMaxPassRangeForPlayer(this.ballCarrier)
+      : MAX_PASS_RANGE;
 
     // 1. Guía de pase en hover (anillo bajo receptor + línea discontinua tenue desde el portador)
     let nextHoverReceiver: PlayerEntity | null = null;
@@ -3844,7 +3985,7 @@ export class MatchScene extends Phaser.Scene {
         const dy = target.y - origin.y;
         const dist = Math.hypot(dx, dy);
         if (dist > 14) {
-          const inRange = dist <= MAX_PASS_RANGE;
+          const inRange = dist <= activePassRange;
           const color = resolved.snappedTeammate
             ? inRange
               ? 0x38bdf8
@@ -3899,8 +4040,8 @@ export class MatchScene extends Phaser.Scene {
     const dirX = dx / dist;
     const dirY = dy / dist;
 
-    if (dist <= MAX_PASS_RANGE) {
-      // Dentro del alcance efectivo (<= 420px): línea azul limpia
+    if (dist <= activePassRange) {
+      // Dentro del alcance efectivo: línea azul limpia
       this.passAimGraphics.lineStyle(6, 0x082f49, 0.55);
       this.passAimGraphics.beginPath();
       this.passAimGraphics.moveTo(origin.x, origin.y);
@@ -3916,9 +4057,9 @@ export class MatchScene extends Phaser.Scene {
       this.passAimGraphics.lineStyle(2.5, COLORS.passOk, 0.95);
       this.passAimGraphics.strokeCircle(target.x, target.y, resolved.snappedTeammate ? 22 : 12);
     } else {
-      // Supera los 420px: tramo válido en azul hasta el límite y exceso en rojo
-      const capX = origin.x + dirX * MAX_PASS_RANGE;
-      const capY = origin.y + dirY * MAX_PASS_RANGE;
+      // Supera el alcance efectivo: tramo válido en azul hasta el límite y exceso en rojo
+      const capX = origin.x + dirX * activePassRange;
+      const capY = origin.y + dirY * activePassRange;
 
       this.passAimGraphics.lineStyle(6, 0x082f49, 0.5);
       this.passAimGraphics.beginPath();
@@ -3999,7 +4140,7 @@ export class MatchScene extends Phaser.Scene {
       this.ball.setDepth(20 + this.ball.y * 0.01 + 0.05);
 
       let catcher: PlayerEntity | null = null;
-      let catcherDist = BALL_PICKUP_RADIUS;
+      let catcherDist = Number.POSITIVE_INFINITY;
 
       for (const player of this.allPlayers) {
         if (player.isStunned(now)) {
@@ -4009,11 +4150,15 @@ export class MatchScene extends Phaser.Scene {
           continue;
         }
 
+        const pickupRadius =
+          player.role === 'POR' && isPointInPenaltyArea({ x: this.ball.x, y: this.ball.y }, player.team)
+            ? BALL_PICKUP_RADIUS + 8
+            : BALL_PICKUP_RADIUS;
         const dist = distanceBetween(
           { x: player.x, y: player.y },
           { x: this.ball.x, y: this.ball.y },
         );
-        if (dist <= catcherDist) {
+        if (dist <= pickupRadius && dist < catcherDist) {
           catcherDist = dist;
           catcher = player;
         }
