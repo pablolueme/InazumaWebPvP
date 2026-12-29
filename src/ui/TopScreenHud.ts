@@ -459,10 +459,6 @@ export class TopScreenHud {
             🎯 Centrar
           </button>
         </div>
-
-        <div class="field-hotkey-hint" data-role="hotkey-hint">
-          1/2/3 Táctica · Tab/C Lenta · F Furia · Q/E Jugador · P Cambios · Espacio Centrar
-        </div>
       `;
     }
 
@@ -723,6 +719,7 @@ export class TopScreenHud {
     this.furyBannerTimer = window.setTimeout(() => {
       if (this.furyBannerEl) {
         this.furyBannerEl.hidden = true;
+        this.furyBannerEl.innerHTML = '';
       }
       this.furyBannerTimer = null;
     }, 1850);

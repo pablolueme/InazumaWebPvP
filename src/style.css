@@ -60,16 +60,15 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 
 .hud-team {
   flex: 1 1 0;
-  max-width: 320px;
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 6px 12px;
   border-radius: 7px;
   background: rgba(15, 23, 42, 0.88);
@@ -2527,12 +2526,14 @@ body {
 
 /* === Etiquetas claras de equipo en marcador === */
 .hud-team-role-pill {
+  flex-shrink: 0;
   font-size: 9px;
   font-weight: 800;
   letter-spacing: 0.05em;
   padding: 2px 6px;
   border-radius: 999px;
   text-transform: uppercase;
+  white-space: nowrap;
 }
 .hud-team-role-pill--home {
   background: rgba(37, 99, 235, 0.28);
@@ -3115,21 +3116,40 @@ body {
   color: #fecaca;
 }
 
-.field-hotkey-hint {
-  position: absolute;
-  left: 50%;
-  bottom: 8px;
-  transform: translateX(-50%);
-  z-index: 5;
-  pointer-events: none;
-  padding: 3px 10px;
-  border-radius: 999px;
-  background: rgba(9, 15, 29, 0.65);
-  border: 1px solid rgba(148, 163, 184, 0.2);
+/* Barra inferior de atajos fuera del canvas (nunca pisa jugadores ni controles) */
+.ds-hotkey-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px 14px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: rgba(9, 15, 29, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   color: #94a3b8;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
+  line-height: 1.25;
+}
+
+.ds-hotkey-bar span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   white-space: nowrap;
+}
+
+.ds-hotkey-bar kbd {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #1e293b;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: #e2e8f0;
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 800;
 }
 
 /* Acabado visual 3D: cortinilla DS, viñeta cinematográfica 16:9 y cartel elemental con retratos */
@@ -3451,6 +3471,12 @@ body {
 @keyframes ie2ComboPop {
   0% { opacity: 0; transform: translateX(-50%) scale(0.8); }
   100% { opacity: 1; transform: translateX(-50%) scale(1); }
+}
+
+.field-combo-badge[hidden],
+.field-fury-banner[hidden],
+.field-urgency-vignette[hidden] {
+  display: none !important;
 }
 
 /* Banner corto de activación ¡MODO FURIA! */
