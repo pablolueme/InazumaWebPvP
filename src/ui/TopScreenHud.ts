@@ -89,6 +89,15 @@ export function saveCutsceneSpeedMode(speed: CutsceneSpeedMode): void {
   }
 }
 
+export interface TacticalSlowHudState {
+  readonly active: boolean;
+  readonly isAuto: boolean;
+  readonly remainingSec: number;
+  readonly maxSec: number;
+  readonly cooldownSec: number;
+  readonly maxCooldownSec: number;
+}
+
 export interface TopScreenHudState {
   homeName: string;
   awayName: string;
@@ -176,6 +185,8 @@ export class TopScreenHud {
   private readonly cutsceneSpeedBtn: HTMLButtonElement;
   private readonly cutsceneBgToggleBtn: HTMLButtonElement;
   private readonly tacticalSlowBtn: HTMLButtonElement | null;
+  private readonly tacticalSlowLabelEl: HTMLElement | null;
+  private readonly tacticalSlowBarEl: HTMLElement | null;
   private readonly radarCanvas: HTMLCanvasElement | null;
 
   private lastSelectedProfileId: string | null = null;
@@ -383,9 +394,12 @@ export class TopScreenHud {
             type="button"
             class="field-float-btn field-float-btn--tactic"
             data-role="tactical-slow-btn"
-            title="Cámara lenta táctica (Tab / C o arrastrar ruta)"
+            title="Cámara lenta táctica 0.2× (máx. 5s seguidos · recarga 15s · Tab / C o arrastrar ruta)"
           >
-            ⏱ Táctica
+            <span class="tactic-btn-label" data-role="tactical-slow-label">⏱ Táctica</span>
+            <span class="tactic-btn-bar-track">
+              <span class="tactic-btn-bar-fill" data-role="tactical-slow-bar" style="width:100%"></span>
+            </span>
           </button>
           <span class="hud-cam-mode" data-role="cam-mode">Siguiendo</span>
           <button
@@ -440,6 +454,8 @@ export class TopScreenHud {
       '[data-role="cutscene-bg-toggle"]',
     ) as HTMLButtonElement;
     this.tacticalSlowBtn = controlsHost.querySelector<HTMLButtonElement>('[data-role="tactical-slow-btn"]');
+    this.tacticalSlowLabelEl = controlsHost.querySelector<HTMLElement>('[data-role="tactical-slow-label"]');
+    this.tacticalSlowBarEl = controlsHost.querySelector<HTMLElement>('[data-role="tactical-slow-bar"]');
     this.radarCanvas = controlsHost.querySelector<HTMLCanvasElement>('[data-role="radar-canvas"]');
 
     // Evitar que clics sobre los botones flotantes o radar se propaguen al canvas de Phaser
@@ -587,14 +603,39 @@ export class TopScreenHud {
     return this.radarCanvas;
   }
 
-  public setTacticalSlowActive(active: boolean, isAuto = false): void {
+  public setTacticalSlowState(state: TacticalSlowHudState): void {
     if (!this.tacticalSlowBtn) return;
-    this.tacticalSlowBtn.classList.toggle('is-active', active);
-    this.tacticalSlowBtn.textContent = active
-      ? isAuto
-        ? '⏱ Lenta (Ruta)'
-        : '⏱ Lenta ON'
-      : '⏱ Táctica';
+    const inCooldown = state.cooldownSec > 0.01;
+    this.tacticalSlowBtn.disabled = inCooldown;
+    this.tacticalSlowBtn.classList.toggle('is-active', !inCooldown && state.active);
+    this.tacticalSlowBtn.classList.toggle('is-cooldown', inCooldown);
+
+    let label = '⏱ Táctica';
+    let barPct = 100;
+
+    if (inCooldown) {
+      label = `⏱ Recarga ${Math.ceil(state.cooldownSec)}s`;
+      barPct = Math.max(
+        0,
+        Math.min(100, ((state.maxCooldownSec - state.cooldownSec) / Math.max(0.1, state.maxCooldownSec)) * 100),
+      );
+    } else if (state.active) {
+      const secText = Math.max(0, state.remainingSec).toFixed(1);
+      label = state.isAuto ? `⏱ Ruta ${secText}s` : `⏱ ${secText}s`;
+      barPct = Math.max(0, Math.min(100, (state.remainingSec / Math.max(0.1, state.maxSec)) * 100));
+    } else if (state.remainingSec < state.maxSec - 0.08) {
+      label = `⏱ Táctica ${state.remainingSec.toFixed(1)}s`;
+      barPct = Math.max(0, Math.min(100, (state.remainingSec / Math.max(0.1, state.maxSec)) * 100));
+    }
+
+    if (this.tacticalSlowLabelEl) {
+      this.tacticalSlowLabelEl.textContent = label;
+    } else {
+      this.tacticalSlowBtn.textContent = label;
+    }
+    if (this.tacticalSlowBarEl) {
+      this.tacticalSlowBarEl.style.width = `${barPct.toFixed(1)}%`;
+    }
   }
 
   public setCutsceneMode(mode: CutsceneFrequencyMode): void {

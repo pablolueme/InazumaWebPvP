@@ -85,7 +85,8 @@ export type DuelResolutionReason =
   | 'OPPOSITE_SIDES'
   | 'NORMAL_CLASH'
   | 'HISSATSU_CLASH'
-  | 'UNANSWERED_HISSATSU';
+  | 'UNANSWERED_HISSATSU'
+  | 'AFK_TIMEOUT';
 
 export type ElementAdvantage = 'advantage' | 'disadvantage' | 'neutral';
 
@@ -309,13 +310,13 @@ export function calculateBlockPower(
 }
 
 export function getShotDistanceFactor(distanceToGoal: number, isLongShot = false): number {
-  // Caída real por distancia a portería (campo compacto 1260x1760):
-  // - Área (~255px): 100% potencia
-  // - Medio campo (~800px): tiro lejano [L] cae a ~67% (requiere buen stat/técnica o fallo rival)
-  // - Campo propio (~1200px+): cae hasta 48%
-  const startDecayDist = 255;
+  // Caída real por distancia a portería (campo compacto 1120x1560):
+  // - Área (~225px): 100% potencia
+  // - Medio campo (~710px): tiro lejano [L] cae a ~67% (requiere buen stat/técnica o fallo rival)
+  // - Campo propio (~1070px+): cae hasta 48%
+  const startDecayDist = 225;
   const minDistFactor = isLongShot ? 0.48 : 0.42;
-  const distDecayDivisor = isLongShot ? 1640 : 1220;
+  const distDecayDivisor = isLongShot ? 1460 : 1085;
   return clamp(
     1 - Math.max(0, distanceToGoal - startDecayDist) / distDecayDivisor,
     minDistFactor,
@@ -634,8 +635,9 @@ export function resolveDuel(
       defenderBreakdown,
       attackerPeCost,
       defenderPeCost,
-      attackerPtCost,
-      defenderPtCost,
+      // Regla PT justo en duelos de campo: solo gasta PT el ganador que sí ejecuta su supertécnica
+      attackerPtCost: winner === 'attacker' ? attackerPtCost : 0,
+      defenderPtCost: winner === 'defender' ? defenderPtCost : 0,
       summaryText: `${attacker.shortName} [${attackerBreakdown.keyStatTag}] -> ${attackerPower} vs ${defender.shortName} [${defenderBreakdown.keyStatTag}] -> ${defenderPower} · ${
         winner === 'attacker' ? '¡Pasa el atacante!' : '¡Bloqueo exitoso!'
       }`,

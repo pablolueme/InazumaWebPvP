@@ -73,22 +73,22 @@ export interface VerticalPitchConfig {
 }
 
 export const VERTICAL_PITCH: VerticalPitchConfig = {
-  worldWidth: 1260,
-  worldHeight: 1760,
-  fieldX: 70,
-  fieldY: 70,
-  fieldWidth: 1120,
-  fieldHeight: 1620,
+  worldWidth: 1120,
+  worldHeight: 1560,
+  fieldX: 60,
+  fieldY: 60,
+  fieldWidth: 1000,
+  fieldHeight: 1440,
   stripes: 16,
-  centerCircleRadius: 148,
-  penaltyAreaWidth: 556,
-  penaltyAreaDepth: 248,
-  goalAreaWidth: 262,
-  goalAreaDepth: 94,
-  penaltySpotOffset: 172,
-  cornerRadius: 24,
-  goalWidth: 164,
-  goalDepth: 42,
+  centerCircleRadius: 132,
+  penaltyAreaWidth: 494,
+  penaltyAreaDepth: 220,
+  goalAreaWidth: 234,
+  goalAreaDepth: 84,
+  penaltySpotOffset: 152,
+  cornerRadius: 22,
+  goalWidth: 146,
+  goalDepth: 38,
 };
 
 export const PLAYABLE_BOUNDS: RectBounds = {

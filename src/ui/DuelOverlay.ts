@@ -179,6 +179,8 @@ function renderUsageFeedbackHtml(usageResults: readonly HissatsuUseResult[]): st
   return `<div class="duel-usage-stack">${blocks.join('')}</div>`;
 }
 
+export const DUEL_DECISION_TIMEOUT_MS = 20000;
+
 export interface GoalCelebrationOptions {
   readonly scorer: PlayerProfile;
   readonly homeTeamName: string;
@@ -189,7 +191,12 @@ export interface GoalCelebrationOptions {
   readonly shotTechName?: string;
 }
 
-export interface OpenShotMenuOptions {
+export interface DecisionTimerOptions {
+  readonly timeoutMs?: number;
+  readonly onTimeout?: () => void;
+}
+
+export interface OpenShotMenuOptions extends DecisionTimerOptions {
   readonly longShotOnly?: boolean;
 }
 
@@ -216,14 +223,25 @@ export class DuelOverlay {
     opponentProfile: PlayerProfile,
     techType: Extract<HissatsuType, 'REGATE' | 'BLOQUEO'>,
     onChoose: (choice: DuelChoice) => void,
+    options: DecisionTimerOptions = {},
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
 
+    const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
     const matchingTechs = userProfile.hissatsu.filter((tech) => tech.type === techType);
     const affordableTechs = getAffordableHissatsu(userProfile, techType);
     const hasAffordableTech = affordableTechs.length > 0;
     let hissatsuMenuOpen = false;
+    let settled = false;
+
+    const commitChoice = (choice: DuelChoice): void => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      audioManager.playSfx('ui_confirm');
+      onChoose(choice);
+    };
 
     const drawerTitle =
       techType === 'REGATE' ? 'Supertécnicas de Regate' : 'Supertécnicas de Bloqueo';
@@ -251,6 +269,8 @@ export class DuelOverlay {
             ${techListHtml || '<div class="duel-tech-empty">Sin técnicas disponibles</div>'}
           </div>
         </div>
+
+        ${this.renderDecisionTimerHtml(timeoutMs)}
 
         <div class="duel-actor-bar">
           ${renderPixelPortraitHtml(userProfile, 48, 'pixel-portrait-frame--home')}
@@ -305,17 +325,11 @@ export class DuelOverlay {
     );
     const techDrawer = this.container.querySelector<HTMLElement>('[data-role="tech-drawer"]');
 
-    leftBtn?.addEventListener('click', () => {
-      audioManager.playSfx('ui_confirm');
-      onChoose({ action: 'IZQUIERDA' });
-    });
-    rightBtn?.addEventListener('click', () => {
-      audioManager.playSfx('ui_confirm');
-      onChoose({ action: 'DERECHA' });
-    });
+    leftBtn?.addEventListener('click', () => commitChoice({ action: 'IZQUIERDA' }));
+    rightBtn?.addEventListener('click', () => commitChoice({ action: 'DERECHA' }));
 
     techToggleBtn?.addEventListener('click', () => {
-      if (!techDrawer) {
+      if (!techDrawer || settled) {
         return;
       }
       audioManager.playSfx('ui_nav');
@@ -330,10 +344,20 @@ export class DuelOverlay {
         const techId = btn.dataset.techId;
         const selected = matchingTechs.find((t) => t.id === techId);
         if (selected && userProfile.stats.pt >= selected.ptCost) {
-          audioManager.playSfx('ui_confirm');
-          onChoose({ action: 'SUPERTECNICA', hissatsu: selected });
+          commitChoice({ action: 'SUPERTECNICA', hissatsu: selected });
         }
       });
+    });
+
+    this.startDecisionTimer(timeoutMs, () => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      if (options.onTimeout) {
+        options.onTimeout();
+      } else {
+        onChoose({ action: 'IZQUIERDA' });
+      }
     });
   }
 
@@ -346,6 +370,7 @@ export class DuelOverlay {
     this.clearTimers();
     this.container.classList.add('is-open');
 
+    const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
     const longShotOnly = Boolean(options.longShotOnly);
     const shotTechs = longShotOnly
       ? shooter.hissatsu.filter((tech) => tech.type === 'TIRO' && Boolean(tech.isLongShot))
@@ -355,6 +380,15 @@ export class DuelOverlay {
       : getAffordableHissatsu(shooter, 'TIRO');
     const hasAffordableShot = affordableShots.length > 0;
     let drawerOpen = longShotOnly;
+    let settled = false;
+
+    const commitShot = (choice: ShotChoice | null): void => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      audioManager.playSfx(choice ? 'ui_confirm' : 'ui_cancel');
+      onChoose(choice);
+    };
 
     const techListHtml = shotTechs
       .map((tech) =>
@@ -380,6 +414,8 @@ export class DuelOverlay {
             ${techListHtml || '<div class="duel-tech-empty">Sin tiros especiales disponibles</div>'}
           </div>
         </div>
+
+        ${this.renderDecisionTimerHtml(timeoutMs)}
 
         <div class="duel-actor-bar duel-actor-bar--versus">
           <div class="duel-actor-side">
@@ -449,13 +485,14 @@ export class DuelOverlay {
     );
     const shotDrawer = this.container.querySelector<HTMLElement>('[data-role="shot-drawer"]');
 
-    normalBtn?.addEventListener('click', () => onChoose({ isHissatsu: false }));
-    cancelBtn?.addEventListener('click', () => onChoose(null));
+    normalBtn?.addEventListener('click', () => commitShot({ isHissatsu: false }));
+    cancelBtn?.addEventListener('click', () => commitShot(null));
 
     techToggleBtn?.addEventListener('click', () => {
-      if (!shotDrawer) {
+      if (!shotDrawer || settled) {
         return;
       }
+      audioManager.playSfx('ui_nav');
       drawerOpen = !drawerOpen;
       shotDrawer.hidden = !drawerOpen;
       techToggleBtn.classList.toggle('is-active', drawerOpen);
@@ -467,9 +504,20 @@ export class DuelOverlay {
         const techId = btn.dataset.shotTechId;
         const selected = shotTechs.find((t) => t.id === techId);
         if (selected && shooter.stats.pt >= selected.ptCost) {
-          onChoose({ isHissatsu: true, hissatsu: selected });
+          commitShot({ isHissatsu: true, hissatsu: selected });
         }
       });
+    });
+
+    this.startDecisionTimer(timeoutMs, () => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      if (options.onTimeout) {
+        options.onTimeout();
+      } else {
+        onChoose(longShotOnly ? null : { isHissatsu: false });
+      }
     });
   }
 
@@ -478,10 +526,12 @@ export class DuelOverlay {
     shooter: PlayerProfile,
     shooterChoice: ShotChoice,
     onChoose: (choice: ShotChoice | null) => void,
+    options: DecisionTimerOptions = {},
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
 
+    const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
     const shotElement = shooterChoice.isHissatsu && shooterChoice.hissatsu
       ? shooterChoice.hissatsu.element
       : shooter.element;
@@ -489,6 +539,15 @@ export class DuelOverlay {
     const affordableBlocks = getAffordableShotBlockHissatsu(blocker);
     const hasAffordableBlock = affordableBlocks.length > 0;
     let drawerOpen = hasAffordableBlock;
+    let settled = false;
+
+    const commitBlock = (choice: ShotChoice | null): void => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      audioManager.playSfx(choice ? 'ui_confirm' : 'ui_cancel');
+      onChoose(choice);
+    };
 
     const incomingLabel = formatShotChoiceLabel(shooterChoice, '⚽ Tiro Normal');
     const techListHtml = affordableBlocks
@@ -515,6 +574,8 @@ export class DuelOverlay {
             `
             : ''
         }
+
+        ${this.renderDecisionTimerHtml(timeoutMs)}
 
         <div class="duel-actor-bar duel-actor-bar--versus duel-actor-bar--block">
           <div class="duel-actor-side">
@@ -576,12 +637,13 @@ export class DuelOverlay {
     const techToggleBtn = this.container.querySelector<HTMLButtonElement>('[data-action="BLOCK_TECH"]');
     const blockDrawer = this.container.querySelector<HTMLElement>('[data-role="block-drawer"]');
 
-    normalBtn?.addEventListener('click', () => onChoose({ isHissatsu: false }));
-    skipBtn?.addEventListener('click', () => onChoose(null));
+    normalBtn?.addEventListener('click', () => commitBlock({ isHissatsu: false }));
+    skipBtn?.addEventListener('click', () => commitBlock(null));
     techToggleBtn?.addEventListener('click', () => {
-      if (!blockDrawer) {
+      if (!blockDrawer || settled) {
         return;
       }
+      audioManager.playSfx('ui_nav');
       drawerOpen = !drawerOpen;
       blockDrawer.hidden = !drawerOpen;
       techToggleBtn.classList.toggle('is-active', drawerOpen);
@@ -593,9 +655,20 @@ export class DuelOverlay {
         const techId = btn.dataset.blockTechId;
         const selected = affordableBlocks.find((t) => t.id === techId);
         if (selected && blocker.stats.pt >= selected.ptCost) {
-          onChoose({ isHissatsu: true, hissatsu: selected });
+          commitBlock({ isHissatsu: true, hissatsu: selected });
         }
       });
+    });
+
+    this.startDecisionTimer(timeoutMs, () => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      if (options.onTimeout) {
+        options.onTimeout();
+      } else {
+        onChoose(null);
+      }
     });
   }
 
@@ -663,10 +736,12 @@ export class DuelOverlay {
     shooter: PlayerProfile,
     shooterChoice: ShotChoice,
     onChoose: (choice: ShotChoice) => void,
+    options: DecisionTimerOptions = {},
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
 
+    const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
     const shotElement =
       shooterChoice.isHissatsu && shooterChoice.hissatsu
         ? shooterChoice.hissatsu.element
@@ -676,6 +751,15 @@ export class DuelOverlay {
     const affordableCatches = getAffordableHissatsu(keeper, 'PARADA');
     const hasAffordableCatch = affordableCatches.length > 0;
     let drawerOpen = false;
+    let settled = false;
+
+    const commitSave = (choice: ShotChoice): void => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      audioManager.playSfx('ui_confirm');
+      onChoose(choice);
+    };
 
     const incomingShotLabel = formatShotChoiceLabel(shooterChoice, '⚽ Tiro Normal');
     const techListHtml = catchTechs
@@ -698,6 +782,8 @@ export class DuelOverlay {
             ${techListHtml || '<div class="duel-tech-empty">Sin técnicas de parada</div>'}
           </div>
         </div>
+
+        ${this.renderDecisionTimerHtml(timeoutMs)}
 
         <div class="duel-actor-bar duel-actor-bar--versus duel-actor-bar--alert">
           <div class="duel-actor-side">
@@ -757,13 +843,10 @@ export class DuelOverlay {
     );
     const keeperDrawer = this.container.querySelector<HTMLElement>('[data-role="keeper-drawer"]');
 
-    normalBtn?.addEventListener('click', () => {
-      audioManager.playSfx('ui_confirm');
-      onChoose({ isHissatsu: false });
-    });
+    normalBtn?.addEventListener('click', () => commitSave({ isHissatsu: false }));
 
     techToggleBtn?.addEventListener('click', () => {
-      if (!keeperDrawer) {
+      if (!keeperDrawer || settled) {
         return;
       }
       audioManager.playSfx('ui_nav');
@@ -778,10 +861,20 @@ export class DuelOverlay {
         const techId = btn.dataset.keeperTechId;
         const selected = catchTechs.find((t) => t.id === techId);
         if (selected && keeper.stats.pt >= selected.ptCost) {
-          audioManager.playSfx('ui_confirm');
-          onChoose({ isHissatsu: true, hissatsu: selected });
+          commitSave({ isHissatsu: true, hissatsu: selected });
         }
       });
+    });
+
+    this.startDecisionTimer(timeoutMs, () => {
+      if (settled) return;
+      settled = true;
+      this.clearTimers();
+      if (options.onTimeout) {
+        options.onTimeout();
+      } else {
+        onChoose({ isHissatsu: false });
+      }
     });
   }
 
@@ -1358,7 +1451,17 @@ export class DuelOverlay {
             </div>
           </details>
         `
-        : `
+        : result.reason === 'AFK_TIMEOUT'
+          ? `
+          <div class="duel-result-matchup">
+            ${renderPixelPortraitHtml(attacker, 48, 'pixel-portrait-frame--home')}
+            <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(attacker.shortName)}: ${result.winner === 'attacker' ? '✓ Victoria auto' : '⏱ Tiempo agotado'}</span>
+            <span class="duel-choice-sep">vs</span>
+            <span class="duel-choice-tag duel-choice-tag--away">${escapeHtml(defender.shortName)}: ${result.winner === 'defender' ? '✓ Victoria auto' : '⏱ Tiempo agotado'}</span>
+            ${renderPixelPortraitHtml(defender, 48, 'pixel-portrait-frame--away')}
+          </div>
+        `
+          : `
           <div class="duel-result-matchup">
             ${renderPixelPortraitHtml(attacker, 48, 'pixel-portrait-frame--home')}
             <span class="duel-choice-tag duel-choice-tag--home">${escapeHtml(attacker.shortName)}: ${formatChoiceLabel(result.attackerChoice)}</span>
@@ -1473,6 +1576,54 @@ export class DuelOverlay {
     this.clearTimers();
     this.container.classList.remove('is-open');
     this.container.innerHTML = '';
+  }
+
+  private renderDecisionTimerHtml(durationMs: number): string {
+    const secs = Math.max(1, Math.ceil(durationMs / 1000));
+    return `
+      <div class="duel-decision-timer" data-role="decision-timer">
+        <span class="duel-decision-label">⏱ Elige acción</span>
+        <div class="duel-decision-bar-track">
+          <div class="duel-decision-bar-fill" data-role="decision-fill" style="width: 100%"></div>
+        </div>
+        <span class="duel-decision-seconds" data-role="decision-seconds">${secs}s</span>
+      </div>
+    `;
+  }
+
+  private startDecisionTimer(durationMs: number, onTimeout: () => void): void {
+    const timerEl = this.container.querySelector<HTMLElement>('[data-role="decision-timer"]');
+    const fillEl = this.container.querySelector<HTMLElement>('[data-role="decision-fill"]');
+    const secEl = this.container.querySelector<HTMLElement>('[data-role="decision-seconds"]');
+    const startTime = performance.now();
+
+    const tick = (now: number): void => {
+      const elapsed = now - startTime;
+      const remaining = Math.max(0, durationMs - elapsed);
+      const pct = (remaining / Math.max(1, durationMs)) * 100;
+      const secsLeft = Math.ceil(remaining / 1000);
+
+      if (fillEl) {
+        fillEl.style.width = `${pct.toFixed(1)}%`;
+      }
+      if (secEl) {
+        secEl.textContent = `${secsLeft}s`;
+      }
+      if (timerEl) {
+        timerEl.classList.toggle('is-warning', secsLeft <= 7 && secsLeft > 4);
+        timerEl.classList.toggle('is-urgent', secsLeft <= 4);
+      }
+
+      if (remaining <= 0) {
+        this.rafId = null;
+        onTimeout();
+        return;
+      }
+
+      this.rafId = window.requestAnimationFrame(tick);
+    };
+
+    this.rafId = window.requestAnimationFrame(tick);
   }
 
   private clearTimers(): void {

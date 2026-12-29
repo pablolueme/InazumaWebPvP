@@ -658,14 +658,14 @@ function mapFormationSlotToPitch(
   const { fieldX, fieldY, fieldWidth, fieldHeight } = VERTICAL_PITCH;
   const cx = fieldX + fieldWidth / 2;
   const cy = fieldY + fieldHeight / 2;
-  const padX = 56;
-  const padY = 48;
+  const padX = 50;
+  const padY = 44;
 
   const normX = teamPrefix === 'blue' ? slot.x : 1 - slot.x;
   const normY = teamPrefix === 'blue' ? slot.y : 1 - slot.y;
 
   if (slot.role === 'POR') {
-    const gkY = teamPrefix === 'blue' ? fieldY + fieldHeight - 54 : fieldY + 54;
+    const gkY = teamPrefix === 'blue' ? fieldY + fieldHeight - 48 : fieldY + 48;
     return { homeX: cx, homeY: gkY, spawnX: cx, spawnY: gkY };
   }
 
@@ -673,11 +673,11 @@ function mapFormationSlotToPitch(
   const homeY = Math.round(fieldY + padY + clamp(normY, 0.06, 0.94) * (fieldHeight - padY * 2));
 
   // En el saque de centro: el equipo local arranca cerca del punto central y el rival
-  // respeta el círculo central (radio 175px) para evitar choques instantáneos en el segundo 0.
+  // respeta el círculo central (radio 132px) para evitar choques instantáneos en el segundo 0.
   const spawnY =
     teamPrefix === 'blue'
-      ? Math.max(homeY, Math.round(cy + (isKickoffForward ? 44 : 96)))
-      : Math.min(homeY, Math.round(cy - (isKickoffForward ? 185 : 215)));
+      ? Math.max(homeY, Math.round(cy + (isKickoffForward ? 40 : 86)))
+      : Math.min(homeY, Math.round(cy - (isKickoffForward ? 165 : 192)));
   const spawnX = isKickoffForward ? Math.round(cx + (homeX - cx) * 0.45) : homeX;
 
   return { homeX, homeY, spawnX, spawnY };
