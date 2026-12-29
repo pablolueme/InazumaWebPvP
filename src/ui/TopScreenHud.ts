@@ -215,6 +215,8 @@ export class TopScreenHud {
   private readonly camModeEl: HTMLElement;
   private readonly centerCamBtn: HTMLButtonElement;
   private readonly longShotBtn: HTMLButtonElement;
+  private readonly longShotMainEl: HTMLElement | null;
+  private readonly longShotSubEl: HTMLElement | null;
   private readonly benchBtn: HTMLButtonElement;
   private readonly cutsceneModeSelect: HTMLSelectElement;
   private readonly cutsceneSpeedBtn: HTMLButtonElement;
@@ -229,6 +231,8 @@ export class TopScreenHud {
 
   private lastSelectedProfileId: string | null = null;
   private lastSelectedHasLongShot = false;
+  private lastLongShotRenderKey = '';
+  private lastLongShotFireAt = 0;
   private presetChangeHandler: ((presetId: PvpPresetId) => void) | null = null;
   private tacticChangeHandler: ((tactic: TeamTactic) => void) | null = null;
   private centerCamHandler: (() => void) | null = null;
@@ -426,7 +430,8 @@ export class TopScreenHud {
           data-role="longshot-btn"
           hidden
         >
-          🔥 T [L]
+          <span class="field-shot-main" data-role="longshot-main">🔥 T [L]</span>
+          <span class="field-shot-sub" data-role="longshot-sub"></span>
         </button>
 
         <div class="field-radar-dock" data-role="radar-dock" title="Radar 11v11 — Haz clic para mover la cámara">
@@ -533,6 +538,8 @@ export class TopScreenHud {
       controlsHost,
       '[data-role="longshot-btn"]',
     ) as HTMLButtonElement;
+    this.longShotMainEl = this.longShotBtn.querySelector<HTMLElement>('[data-role="longshot-main"]');
+    this.longShotSubEl = this.longShotBtn.querySelector<HTMLElement>('[data-role="longshot-sub"]');
     this.benchBtn = this.requireElement(container, '[data-role="bench-btn"]') as HTMLButtonElement;
     this.cutsceneModeSelect = this.requireElement(
       container,
@@ -622,8 +629,31 @@ export class TopScreenHud {
       this.centerCamHandler?.();
     });
 
-    this.longShotBtn.addEventListener('click', () => {
+    const triggerLongShotOnce = (): void => {
+      if (this.longShotBtn.hidden || this.longShotBtn.disabled) {
+        return;
+      }
+      const now = performance.now();
+      if (now - this.lastLongShotFireAt < 180) {
+        return;
+      }
+      this.lastLongShotFireAt = now;
       this.longShotHandler?.();
+    };
+
+    // Disparo inmediato en pointerdown (evita pérdidas por arrastre/cambio de frame) + soporte click accesible
+    this.longShotBtn.addEventListener('pointerdown', (ev: PointerEvent) => {
+      if (ev.button !== 0) {
+        return;
+      }
+      ev.stopPropagation();
+      ev.preventDefault();
+      triggerLongShotOnce();
+    });
+
+    this.longShotBtn.addEventListener('click', (ev: MouseEvent) => {
+      ev.stopPropagation();
+      triggerLongShotOnce();
     });
 
     this.benchBtn.addEventListener('click', () => {
@@ -894,30 +924,46 @@ export class TopScreenHud {
     techName?: string,
     mode: 'long' | 'area' | 'clear' = 'long',
   ): void {
+    const key = available ? `1|${mode}|${techName ?? ''}` : '0';
+    if (key === this.lastLongShotRenderKey) {
+      return;
+    }
+    this.lastLongShotRenderKey = key;
+
     this.longShotBtn.hidden = !available;
     this.longShotBtn.disabled = !available;
     if (!available) {
-      this.longShotBtn.innerHTML = '';
+      if (this.longShotMainEl) this.longShotMainEl.textContent = '';
+      if (this.longShotSubEl) this.longShotSubEl.textContent = '';
       this.longShotBtn.removeAttribute('title');
       return;
     }
 
+    let mainText: string;
+    let subText: string;
+    let titleText: string;
+
     if (mode === 'clear') {
-      this.longShotBtn.innerHTML = `<span class="field-shot-main">🦶 DESPEJAR</span><span class="field-shot-sub">${
-        techName ? escapeHtml(techName) : 'Zona neutra'
-      }</span>`;
-      this.longShotBtn.title = 'Despeje largo automático hacia campo contrario';
+      mainText = '🦶 DESPEJAR [T]';
+      subText = techName ?? 'Zona neutra';
+      titleText = 'Despeje largo automático hacia campo contrario (T)';
     } else if (mode === 'area') {
-      this.longShotBtn.innerHTML = `<span class="field-shot-main">🔥 TIRAR</span><span class="field-shot-sub">${
-        techName ? escapeHtml(techName) : 'En área'
-      }</span>`;
-      this.longShotBtn.title = 'Disparar a portería';
+      mainText = '🔥 TIRAR [T]';
+      subText = techName ?? 'En área';
+      titleText = 'Disparar a portería (T)';
     } else {
-      this.longShotBtn.innerHTML = `<span class="field-shot-main">🔥 T [L]</span><span class="field-shot-sub">${
-        techName ? escapeHtml(techName) : 'Lejano'
-      }</span>`;
-      this.longShotBtn.title = techName ? `Tiro Lejano [L]: ${techName}` : 'Tiro Lejano [L]';
+      mainText = '🔥 T [L]';
+      subText = techName ?? 'Lejano';
+      titleText = techName ? `Tiro Lejano [L]: ${techName} (T)` : 'Tiro Lejano [L] (T)';
     }
+
+    if (this.longShotMainEl && this.longShotSubEl) {
+      this.longShotMainEl.textContent = mainText;
+      this.longShotSubEl.textContent = subText;
+    } else {
+      this.longShotBtn.textContent = `${mainText} ${subText}`;
+    }
+    this.longShotBtn.title = titleText;
   }
 
   public setPresetState(presetId: PvpPresetId, infoText: string, usedRomData: boolean): void {

@@ -397,6 +397,9 @@ export class MatchScene extends Phaser.Scene {
         this.topHud?.setTactic('offensive');
       } else if (ev.code === 'KeyP') {
         this.openBenchOverlay('pause');
+      } else if (ev.code === 'KeyT') {
+        ev.preventDefault();
+        this.triggerQuickShotOrClear();
       } else if (ev.code === 'KeyQ') {
         this.cycleNearbyBluePlayer(-1);
       } else if (ev.code === 'KeyE') {
@@ -431,23 +434,7 @@ export class MatchScene extends Phaser.Scene {
       }
     });
     this.topHud?.onLongShotClick(() => {
-      if (
-        !this.isMatchReady ||
-        this.isDuelActive ||
-        !this.ballCarrier ||
-        this.ballCarrier.team !== 'player'
-      ) {
-        return;
-      }
-      if (this.ballCarrier.role === 'POR') {
-        this.launchKeeperClearance(this.ballCarrier, this.time.now, 'manual');
-        return;
-      }
-      const distToGoal = distanceBetween(
-        { x: this.ballCarrier.x, y: this.ballCarrier.y },
-        { x: PITCH_CX, y: PITCH_TOP },
-      );
-      this.startPlayerShotDuel(this.ballCarrier, this.redKeeper, distToGoal > AREA_SHOT_DISTANCE_PX);
+      this.triggerQuickShotOrClear();
     });
     this.topHud?.onBenchClick(() => {
       if (this.isMatchReady && !this.isDuelActive) {
@@ -1310,6 +1297,49 @@ export class MatchScene extends Phaser.Scene {
 
     // Actualizar reloj de parte (2:30 min) y comprobar Descanso / Final del partido
     this.updateMatchClock(deltaSeconds);
+  }
+
+  private triggerQuickShotOrClear(): boolean {
+    if (
+      !this.isMatchReady ||
+      this.isDuelActive ||
+      this.cutsceneOverlay?.isActive() ||
+      !this.ballCarrier ||
+      this.ballCarrier.team !== 'player' ||
+      this.ballCarrier.isStunned(this.time.now)
+    ) {
+      return false;
+    }
+
+    // Cancelar cualquier arrastre de ruta/pase en curso para que el disparo entre siempre a la 1ª
+    this.aimMode = 'none';
+    this.dragCandidatePlayer = null;
+    this.draftPath = [];
+    this.routeDragLength = 0;
+    this.passAimGraphics.clear();
+
+    const carrier = this.ballCarrier;
+    if (carrier.role === 'POR') {
+      this.launchKeeperClearance(carrier, this.time.now, 'manual');
+      return true;
+    }
+
+    const distToGoal = distanceBetween(
+      { x: carrier.x, y: carrier.y },
+      { x: PITCH_CX, y: PITCH_TOP },
+    );
+    if (distToGoal <= AREA_SHOT_DISTANCE_PX) {
+      this.startPlayerShotDuel(carrier, this.redKeeper, false);
+      return true;
+    }
+
+    const ptDiscount = this.getTeamPtDiscount('player');
+    if (getAffordableLongShots(carrier.profile, ptDiscount).length > 0) {
+      this.startPlayerShotDuel(carrier, this.redKeeper, true);
+      return true;
+    }
+
+    return false;
   }
 
   private syncLongShotHudState(): void {
