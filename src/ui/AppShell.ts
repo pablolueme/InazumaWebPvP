@@ -13,6 +13,7 @@ import {
 } from '../core/accountStore';
 import type { AccountStore, TrainableStatKey, UserAccountProfile } from '../core/accountStore';
 import { audioManager } from '../core/audioManager';
+import { openAffinitiesModal } from './AffinitiesModal';
 import {
   loadMatchDurationMode,
   saveMatchDurationMode,
@@ -310,6 +311,14 @@ export class AppShell {
           </nav>
 
           <div class="menu-user-actions">
+            <button
+              type="button"
+              class="menu-btn menu-btn--small menu-btn--affinities"
+              data-action="OPEN_AFFINITIES"
+              title="Ver cuadro de afinidades elementales y reglas de duelo"
+            >
+              ? Afinidades
+            </button>
             <div class="audio-ctrl-group" data-role="menu-audio-ctrl">
               <button
                 type="button"
@@ -1223,6 +1232,10 @@ export class AppShell {
           this.render();
         }
       });
+    });
+
+    this.root.querySelector<HTMLButtonElement>('[data-action="OPEN_AFFINITIES"]')?.addEventListener('click', () => {
+      openAffinitiesModal();
     });
 
     this.root.querySelector<HTMLButtonElement>('[data-action="LOGOUT"]')?.addEventListener('click', () => {

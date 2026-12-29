@@ -66,10 +66,10 @@ function renderElementAdvantageBadge(
   }
   const adv = getElementAdvantage(actorElement, opponentElement);
   if (adv === 'advantage') {
-    return `<span class="elem-adv-badge elem-adv-badge--up" title="Ventaja elemental (×1.2)">${compact ? '↑ ×1.2' : '↑ Ventaja ×1.2'}</span>`;
+    return `<span class="elem-adv-badge elem-adv-badge--up" title="Ventaja elemental (×1.2)">${compact ? '▲ VENTAJA ×1.2' : '▲ VENTAJA ×1.2'}</span>`;
   }
   if (adv === 'disadvantage') {
-    return `<span class="elem-adv-badge elem-adv-badge--down" title="Desventaja elemental (×0.8)">${compact ? '↓ ×0.8' : '↓ Desventaja ×0.8'}</span>`;
+    return `<span class="elem-adv-badge elem-adv-badge--down" title="Desventaja elemental (×0.8)">${compact ? '▼ DESV. ×0.8' : '▼ DESV. ×0.8'}</span>`;
   }
   return '';
 }
@@ -294,7 +294,7 @@ export class DuelOverlay {
               <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
               ${renderElementAdvantageBadge(userProfile.element, opponentProfile.element)}
               ${bonusHtml}
-              <span class="duel-actor-prompt">${rolePrompt}</span>
+              <span class="duel-actor-prompt">${rolePrompt} · vs ${escapeHtml(opponentProfile.shortName)} <span class="hud-element-pill ${oppElMeta.cssClass}">${oppElMeta.label}</span></span>
             </div>
             <div class="duel-actor-sub">
               Nv.${userProfile.stats.level} · PE ${userProfile.stats.pe}/${userProfile.stats.maxPe} · PT ${userProfile.stats.pt}/${userProfile.stats.maxPt}
@@ -444,6 +444,7 @@ export class DuelOverlay {
             <div class="duel-actor-info">
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(shooter.shortName)}</span>
+                <span class="hud-element-pill ${ELEMENT_LABELS[shooter.element].cssClass}">${ELEMENT_LABELS[shooter.element].label}</span>
                 ${renderElementAdvantageBadge(shooter.element, keeper.element, true)}
                 ${bonusHtml}
               </div>
@@ -453,7 +454,10 @@ export class DuelOverlay {
           <span class="duel-mini-vs">${longShotOnly ? 'TIRO L' : 'VS'}</span>
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">
-              <span class="duel-actor-name">${escapeHtml(keeper.shortName)}</span>
+              <div class="duel-actor-top">
+                <span class="hud-element-pill ${ELEMENT_LABELS[keeper.element].cssClass}">${ELEMENT_LABELS[keeper.element].label}</span>
+                <span class="duel-actor-name">${escapeHtml(keeper.shortName)}</span>
+              </div>
               <span class="duel-actor-sub">Def ${keeper.stats.defensa} · POR</span>
             </div>
             ${renderPixelPortraitHtml(keeper, 48, 'pixel-portrait-frame--away')}
@@ -610,6 +614,7 @@ export class DuelOverlay {
             <div class="duel-actor-info">
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(blocker.shortName)} (${blocker.role})</span>
+                <span class="hud-element-pill ${ELEMENT_LABELS[blocker.element].cssClass}">${ELEMENT_LABELS[blocker.element].label}</span>
                 ${renderElementAdvantageBadge(blocker.element, shotElement, true)}
                 ${bonusHtml}
               </div>
@@ -618,7 +623,7 @@ export class DuelOverlay {
           </div>
           <div class="duel-incoming-shot">
             <span class="duel-incoming-badge duel-incoming-badge--block">🛡️ ¡BLOQUEO DE TIRO!</span>
-            <span class="duel-incoming-name">${incomingLabel}</span>
+            <span class="duel-incoming-name">${incomingLabel} <span class="hud-element-pill ${ELEMENT_LABELS[shotElement].cssClass}">${ELEMENT_LABELS[shotElement].label}</span></span>
           </div>
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">
@@ -824,6 +829,7 @@ export class DuelOverlay {
             <div class="duel-actor-info">
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(keeper.shortName)} (POR)</span>
+                <span class="hud-element-pill ${ELEMENT_LABELS[keeper.element].cssClass}">${ELEMENT_LABELS[keeper.element].label}</span>
                 ${renderElementAdvantageBadge(keeper.element, shotElement, true)}
                 ${bonusHtml}
               </div>
@@ -832,7 +838,7 @@ export class DuelOverlay {
           </div>
           <div class="duel-incoming-shot">
             <span class="duel-incoming-badge">¡TIRO RIVAL!</span>
-            <span class="duel-incoming-name">${incomingShotLabel}</span>
+            <span class="duel-incoming-name">${incomingShotLabel} <span class="hud-element-pill ${ELEMENT_LABELS[shotElement].cssClass}">${ELEMENT_LABELS[shotElement].label}</span></span>
           </div>
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">

@@ -1,4 +1,5 @@
 import { audioManager } from '../core/audioManager';
+import { openAffinitiesModal } from './AffinitiesModal';
 import type { Element, PlayerProfile } from '../core/duelEngine';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import { formatMatchClock } from '../core/matchTypes';
@@ -354,6 +355,15 @@ export class TopScreenHud {
             ${this.cutsceneBgMode === 'stadium' ? '🏟️ Campo' : '■ Negro'}
           </button>
 
+          <button
+            type="button"
+            class="hud-cutscene-bg-btn hud-affinities-btn"
+            data-role="hud-affinities-btn"
+            title="Ver cuadro de afinidades elementales y reglas de duelo"
+          >
+            ? Afinidades
+          </button>
+
           <div class="audio-ctrl-group audio-ctrl-group--hud" data-role="hud-audio-ctrl">
             <button
               type="button"
@@ -553,6 +563,11 @@ export class TopScreenHud {
       container,
       '[data-role="cutscene-bg-toggle"]',
     ) as HTMLButtonElement;
+    const hudAffinitiesBtn = container.querySelector<HTMLButtonElement>('[data-role="hud-affinities-btn"]');
+    hudAffinitiesBtn?.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      openAffinitiesModal();
+    });
     this.tacticalSlowBtn = controlsHost.querySelector<HTMLButtonElement>('[data-role="tactical-slow-btn"]');
     this.tacticalSlowLabelEl = controlsHost.querySelector<HTMLElement>('[data-role="tactical-slow-label"]');
     this.tacticalSlowBarEl = controlsHost.querySelector<HTMLElement>('[data-role="tactical-slow-bar"]');
