@@ -178,13 +178,88 @@ class DecodedTexture:
     image: Image.Image  # RGBA
 
 
-def decode_tex0_block(data: bytes, tex0_off: int) -> Dict[str, DecodedTexture]:
-    """Decodifica todas las texturas de un bloque TEX0 a PIL.Image RGBA."""
-    # Cabecera TEX0 (Nitro G3D):
-    # +0x00: "TEX0", +0x04: size
-    # +0x08: TexInfo (20B): vramKey(4), sizeTex(2), ofsDictTex(2), flag(2), pad(2), ofsTex(4)
-    # +0x18..+0x27: Tex4x4Info (20B)
-    # +0x2C..+0x3B: PlttInfo (16B): vramKey(4), sizePltt(2), flag(2), ofsDictPltt(2), pad(2), ofsPltt(4)
+def _decode_single_tex0_entry(
+    data: bytes,
+    tex0_off: int,
+    ofs_tex_data: int,
+    tname: str,
+    eb: bytes,
+    pal: List[Tuple[int, int, int]],
+) -> DecodedTexture:
+    img_param = struct.unpack_from("<I", eb, 0)[0]
+    tex_rel = (img_param & 0xFFFF) * 8
+    w = 8 << ((img_param >> 20) & 7)
+    h = 8 << ((img_param >> 23) & 7)
+    fmt = (img_param >> 26) & 7
+    c0 = bool((img_param >> 29) & 1)
+
+    src = tex0_off + ofs_tex_data + tex_rel
+    rgba = bytearray(w * h * 4)
+
+    if fmt == 1:  # A3I5 (1B/px)
+        for p in range(w * h):
+            b = data[src + p]
+            ci = b & 0x1F
+            a3 = (b >> 5) & 0x07
+            r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
+            rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, (a3 * 255) // 7))
+    elif fmt == 2:  # 2bpp (4 colores)
+        for p in range(w * h):
+            b = data[src + (p >> 2)]
+            ci = (b >> ((p & 3) * 2)) & 0x03
+            r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
+            a = 0 if (c0 and ci == 0) else 255
+            rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
+    elif fmt == 3:  # 4bpp (16 colores)
+        for p in range(w * h):
+            b = data[src + (p >> 1)]
+            ci = (b & 0x0F) if (p & 1) == 0 else ((b >> 4) & 0x0F)
+            r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
+            a = 0 if (c0 and ci == 0) else 255
+            rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
+    elif fmt == 4:  # 8bpp (256 colores)
+        for p in range(w * h):
+            ci = data[src + p]
+            r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
+            a = 0 if (c0 and ci == 0) else 255
+            rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
+    elif fmt == 6:  # A5I3 (1B/px)
+        for p in range(w * h):
+            b = data[src + p]
+            ci = b & 0x07
+            a5 = (b >> 3) & 0x1F
+            r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
+            rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, (a5 * 255) // 31))
+    elif fmt == 7:  # Direct RGBA5551
+        for p in range(w * h):
+            c16 = struct.unpack_from("<H", data, src + p * 2)[0]
+            r, g, bl = bgr555_to_rgb(c16)
+            a = 255 if (c16 & 0x8000) else 0
+            rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
+
+    img = Image.frombytes("RGBA", (w, h), bytes(rgba))
+    return DecodedTexture(
+        name=tname,
+        width=w,
+        height=h,
+        fmt=fmt,
+        c0_transparent=c0,
+        image=img,
+    )
+
+
+def decode_tex0_block(
+    data: bytes,
+    tex0_off: int,
+    tex_pltt_pairs: Optional[List[Tuple[str, Optional[str]]]] = None,
+) -> Dict[str, DecodedTexture]:
+    """Decodifica todas las texturas de un bloque TEX0 a PIL.Image RGBA.
+
+    Si se pasa `tex_pltt_pairs` (pares reales `(tex_name, pltt_name)` leídos de `MDL0`),
+    decodifica cada combinación exacta bajo `f"{tex_name}@{pltt_name}"` para evitar
+    paletas equivocadas cuando `pltt_name != tex_name` (p. ej. `big_b_04` + `s_cross_01`
+    en Cañón de meteoritos, La Tierra, Chut congelante, Tiro galáctico, etc.).
+    """
     ofs_dict_tex = struct.unpack_from("<H", data, tex0_off + 14)[0]
     ofs_tex_data = struct.unpack_from("<I", data, tex0_off + 20)[0]
     ofs_dict_pltt = struct.unpack_from("<H", data, tex0_off + 52)[0]
@@ -198,81 +273,36 @@ def decode_tex0_block(data: bytes, tex0_off: int) -> Dict[str, DecodedTexture]:
     for pname, eb in pltt_entries:
         pltt_rel = struct.unpack_from("<H", eb, 0)[0] * 8
         p_off = tex0_off + ofs_pltt_data + pltt_rel
-        # Leer hasta 256 colores BGR555 (limitado al fin del bloque)
         avail = min(256, max(0, (len(data) - p_off) // 2))
         cols = [bgr555_to_rgb(struct.unpack_from("<H", data, p_off + i * 2)[0]) for i in range(avail)]
         palettes[pname] = cols
         pltt_list.append(cols)
 
+    tex_by_name: Dict[str, bytes] = {tname: eb for tname, eb in tex_entries}
     decoded: Dict[str, DecodedTexture] = {}
     for idx, (tname, eb) in enumerate(tex_entries):
-        img_param = struct.unpack_from("<I", eb, 0)[0]
-        tex_rel = (img_param & 0xFFFF) * 8
-        w = 8 << ((img_param >> 20) & 7)
-        h = 8 << ((img_param >> 23) & 7)
-        fmt = (img_param >> 26) & 7
-        c0 = bool((img_param >> 29) & 1)
-
-        # Buscar paleta asociada (exacta, `<name>_pl`, o por índice)
         pal = (
             palettes.get(tname)
             or palettes.get(f"{tname}_pl")
             or (pltt_list[idx] if idx < len(pltt_list) else (pltt_list[0] if pltt_list else [(255, 0, 255)] * 256))
         )
+        decoded[tname] = _decode_single_tex0_entry(data, tex0_off, ofs_tex_data, tname, eb, pal)
 
-        src = tex0_off + ofs_tex_data + tex_rel
-        rgba = bytearray(w * h * 4)
+    if tex_pltt_pairs:
+        for tname, pname in tex_pltt_pairs:
+            if not tname or not pname:
+                continue
+            eb = tex_by_name.get(tname)
+            pal = palettes.get(pname)
+            if eb is None or pal is None:
+                continue
+            pair_key = f"{tname}@{pname}"
+            if pair_key not in decoded:
+                decoded[pair_key] = _decode_single_tex0_entry(data, tex0_off, ofs_tex_data, tname, eb, pal)
+            # Si la textura no tenía paleta propia con su mismo nombre, actualizar también su entrada por defecto
+            if tname not in palettes and f"{tname}_pl" not in palettes:
+                decoded[tname] = decoded[pair_key]
 
-        if fmt == 1:  # A3I5 (1B/px)
-            for p in range(w * h):
-                b = data[src + p]
-                ci = b & 0x1F
-                a3 = (b >> 5) & 0x07
-                r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
-                rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, (a3 * 255) // 7))
-        elif fmt == 2:  # 2bpp (4 colores)
-            for p in range(w * h):
-                b = data[src + (p >> 2)]
-                ci = (b >> ((p & 3) * 2)) & 0x03
-                r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
-                a = 0 if (c0 and ci == 0) else 255
-                rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
-        elif fmt == 3:  # 4bpp (16 colores)
-            for p in range(w * h):
-                b = data[src + (p >> 1)]
-                ci = (b & 0x0F) if (p & 1) == 0 else ((b >> 4) & 0x0F)
-                r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
-                a = 0 if (c0 and ci == 0) else 255
-                rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
-        elif fmt == 4:  # 8bpp (256 colores)
-            for p in range(w * h):
-                ci = data[src + p]
-                r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
-                a = 0 if (c0 and ci == 0) else 255
-                rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
-        elif fmt == 6:  # A5I3 (1B/px)
-            for p in range(w * h):
-                b = data[src + p]
-                ci = b & 0x07
-                a5 = (b >> 3) & 0x1F
-                r, g, bl = pal[ci] if ci < len(pal) else (255, 0, 255)
-                rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, (a5 * 255) // 31))
-        elif fmt == 7:  # Direct RGBA5551
-            for p in range(w * h):
-                c16 = struct.unpack_from("<H", data, src + p * 2)[0]
-                r, g, bl = bgr555_to_rgb(c16)
-                a = 255 if (c16 & 0x8000) else 0
-                rgba[p * 4 : p * 4 + 4] = bytes((r, g, bl, a))
-
-        img = Image.frombytes("RGBA", (w, h), bytes(rgba))
-        decoded[tname] = DecodedTexture(
-            name=tname,
-            width=w,
-            height=h,
-            fmt=fmt,
-            c0_transparent=c0,
-            image=img,
-        )
     return decoded
 
 
@@ -347,11 +377,21 @@ class ParsedModel:
     primitives: List[MeshPrimitive]
     textures: Dict[str, DecodedTexture]
 
+    def get_material_texture(self, mat: MaterialInfo) -> Optional[DecodedTexture]:
+        if not mat.tex_name:
+            return None
+        if mat.pltt_name:
+            pair_key = f"{mat.tex_name}@{mat.pltt_name}"
+            if pair_key in self.textures:
+                return self.textures[pair_key]
+        return self.textures.get(mat.tex_name)
+
 
 def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]] = None) -> ParsedModel:
     data = path.read_bytes()
     num_blocks = struct.unpack_from("<H", data, 14)[0]
     mdl0_off = -1
+    tex0_offsets: List[int] = []
     textures: Dict[str, DecodedTexture] = {}
     for i in range(num_blocks):
         off = struct.unpack_from("<I", data, 16 + i * 4)[0]
@@ -359,7 +399,7 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
         if magic == b"MDL0":
             mdl0_off = off
         elif magic == b"TEX0":
-            textures.update(decode_tex0_block(data, off))
+            tex0_offsets.append(off)
     if external_textures:
         textures.update(external_textures)
 
@@ -438,6 +478,15 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
             midx = data[mat_base + list_rel + k]
             mat_to_pltt[midx] = pname
 
+    # Decodificar bloques TEX0 usando los pares reales (tex_name, pltt_name) de MDL0
+    tex_pltt_pairs: List[Tuple[str, Optional[str]]] = [
+        (tname, mat_to_pltt.get(midx)) for midx, tname in mat_to_tex.items()
+    ]
+    for tex0_off in tex0_offsets:
+        textures.update(decode_tex0_block(data, tex0_off, tex_pltt_pairs=tex_pltt_pairs))
+    if external_textures:
+        textures.update(external_textures)
+
     materials: List[MaterialInfo] = []
     for midx, (mname, eb) in enumerate(mat_dict):
         m_rel = struct.unpack_from("<I", eb, 0)[0]
@@ -473,7 +522,10 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
             cur_m += 8
 
         tname = mat_to_tex.get(midx)
-        tex_obj = textures.get(tname) if tname else None
+        pname = mat_to_pltt.get(midx)
+        tex_obj = (
+            textures.get(f"{tname}@{pname}") if (tname and pname) else None
+        ) or (textures.get(tname) if tname else None)
         tw = tex_obj.width if tex_obj else max(1, orig_w)
         th = tex_obj.height if tex_obj else max(1, orig_h)
         materials.append(
@@ -481,7 +533,7 @@ def parse_bmd0(path: Path, external_textures: Optional[Dict[str, DecodedTexture]
                 index=midx,
                 name=mname,
                 tex_name=tname,
-                pltt_name=mat_to_pltt.get(midx),
+                pltt_name=pname,
                 width=tw,
                 height=th,
                 diffuse_rgb=(dr / 255.0, dg / 255.0, db / 255.0),

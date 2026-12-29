@@ -1035,6 +1035,8 @@ def export_hissatsu_cutscene(
         # Exportar texturas solo si se usan en BTP0 (flipbooks externos), ahorrando disco y tiempo
         if btp_mat_names:
             for tname, tobj in emodel.textures.items():
+                if "@" in tname:
+                    continue
                 png_key = f"e{e_idx}_{tname}"
                 png_name = f"{png_key}.png"
                 tobj.image.save(tex_dir / png_name, format="PNG")
@@ -1046,7 +1048,7 @@ def export_hissatsu_cutscene(
         for pr in emodel.primitives:
             if pr.material_name in bta_mat_names:
                 undo_static_uv_transform(pr)
-            tobj = emodel.textures.get(pr.tex_name) if pr.tex_name else None
+            tobj = emodel.get_material_texture(pr.material)
             e_prims.append((pr, tobj.image if tobj else None, pr.material_name))
 
         glb_name = f"effect_{e_idx}.glb"
@@ -1066,7 +1068,7 @@ def export_hissatsu_cutscene(
         fx_hints: Dict[str, Any] = {}
         bma_mats = bma_data.get("materials", {})
         for m in emodel.materials:
-            tobj = emodel.textures.get(m.tex_name) if m.tex_name else None
+            tobj = emodel.get_material_texture(m)
             has_partial_alpha = False
             has_binary_alpha = False
             if tobj is not None:
@@ -1309,6 +1311,8 @@ def export_normal_duel_cutscene_10001(
             btp_mat_names = set(btp_data.get("materials", {}).keys())
             if btp_mat_names:
                 for tname, tobj in emodel.textures.items():
+                    if "@" in tname:
+                        continue
                     png_key = f"e0_{tname}"
                     tobj.image.save(tex_dir / f"{png_key}.png", format="PNG")
                     exported_textures[png_key] = f"textures/{png_key}.png"
@@ -1317,7 +1321,7 @@ def export_normal_duel_cutscene_10001(
             for pr in emodel.primitives:
                 if pr.material_name in bta_mat_names:
                     undo_static_uv_transform(pr)
-                tobj = emodel.textures.get(pr.tex_name) if pr.tex_name else None
+                tobj = emodel.get_material_texture(pr.material)
                 e_prims.append((pr, tobj.image if tobj else None, pr.material_name))
             eft.build_skinned_glb(
                 out_dir / "effect_0.glb",
@@ -1333,7 +1337,7 @@ def export_normal_duel_cutscene_10001(
             fx_hints: Dict[str, Any] = {}
             bma_mats = bma_data.get("materials", {})
             for m in emodel.materials:
-                tobj = emodel.textures.get(m.tex_name) if m.tex_name else None
+                tobj = emodel.get_material_texture(m)
                 has_partial_alpha = False
                 has_binary_alpha = False
                 if tobj is not None:

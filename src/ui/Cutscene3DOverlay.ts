@@ -655,7 +655,7 @@ export function buildStadiumEnvironment(
   skyTex.needsUpdate = true;
   textures.push(skyTex);
 
-  const skyGeo = new THREE.SphereGeometry(1250, 24, 16);
+  const skyGeo = new THREE.SphereGeometry(1850, 24, 16);
   const skyMat = new THREE.MeshBasicMaterial({
     map: skyTex,
     side: THREE.BackSide,
@@ -1301,7 +1301,7 @@ export class Cutscene3DOverlay {
           computeFramedFov(aspect),
           aspect,
           0.5,
-          2000,
+          3200,
         );
 
         renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -1341,10 +1341,12 @@ export class Cutscene3DOverlay {
         const configureNdsTexture = (
           tex: ThreeNamespace.Texture | null | undefined,
           hint?: FxMaterialHint,
+          smoothGlow = false,
         ): void => {
           if (!tex) return;
-          tex.magFilter = THREE.NearestFilter;
-          tex.minFilter = THREE.NearestFilter;
+          const filter = smoothGlow ? THREE.LinearFilter : THREE.NearestFilter;
+          tex.magFilter = filter;
+          tex.minFilter = filter;
           tex.generateMipmaps = false;
           tex.colorSpace = THREE.SRGBColorSpace;
           if (hint?.wrapS) {
@@ -1529,6 +1531,7 @@ export class Cutscene3DOverlay {
             const mesh = obj as ThreeNamespace.Mesh;
             if (!mesh.isMesh) return;
             mesh.frustumCulled = false;
+            mesh.renderOrder = 6;
             const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
             for (const mat of mats) {
               const std = mat as ThreeNamespace.MeshStandardMaterial;
@@ -1555,6 +1558,7 @@ export class Cutscene3DOverlay {
           readonly spec: ActorSlotSpec;
           readonly root: ThreeNamespace.Group;
           readonly mixer: ThreeNamespace.AnimationMixer;
+          readonly maxTime: number;
         }
         const sharedClip = actorAnimGltf.animations[0];
         const clipsByBodyType = new Map<BodyTypeName, ThreeNamespace.AnimationClip>();
@@ -1580,18 +1584,25 @@ export class Cutscene3DOverlay {
           scene.add(actorRoot);
           const mixer = new THREE.AnimationMixer(actorRoot);
           const bodyClip = getClipForBodyType(actorsToAssemble[i].bodyType);
+          let maxTime = 0;
           if (bodyClip) {
-            mixer.clipAction(bodyClip).play();
+            const act = mixer.clipAction(bodyClip);
+            act.setLoop(THREE.LoopOnce, 1);
+            act.clampWhenFinished = true;
+            act.play();
+            maxTime = Math.max(0, bodyClip.duration - 1e-4);
           }
           actorRuntimes.push({
             spec: actorsToAssemble[i].spec,
             root: actorRoot,
             mixer,
+            maxTime,
           });
         }
 
         // 2. Balón (textura nítida pixel-art + halo elemental sutil durante tiros)
         let ballMixer: ThreeNamespace.AnimationMixer | null = null;
+        let ballMaxTime = 0;
         let ballRoot: ThreeNamespace.Group | null = null;
         let ballHaloSprite: ThreeNamespace.Sprite | null = null;
         let ballAnchorBone: ThreeNamespace.Object3D | null = null;
@@ -1635,17 +1646,40 @@ export class Cutscene3DOverlay {
           scene.add(ballRoot);
           ballMixer = new THREE.AnimationMixer(ballRoot);
           if (ballGltf.animations[0]) {
-            ballMixer.clipAction(ballGltf.animations[0]).play();
+            const bAct = ballMixer.clipAction(ballGltf.animations[0]);
+            bAct.setLoop(THREE.LoopOnce, 1);
+            bAct.clampWhenFinished = true;
+            bAct.play();
+            ballMaxTime = Math.max(0, ballGltf.animations[0].duration - 1e-4);
           }
         }
 
-        // 3. Capas de efecto (ordenando opacos/mask primero, translúcidos después, rastreando TODAS las texturas)
+        // 3. Capas de efecto (soporta múltiples mallas con el mismo nombre de material + bindings precompilados sin asignaciones por frame)
+        interface BmaBinding {
+          readonly mats: ThreeNamespace.MeshBasicMaterial[];
+          readonly alpha: readonly number[] | undefined;
+          readonly diffuseConst: readonly number[] | null;
+          readonly diffuseFrames: readonly (readonly number[])[] | null;
+        }
+        interface BtpBinding {
+          readonly name: string;
+          readonly mats: ThreeNamespace.MeshBasicMaterial[];
+          readonly texList: readonly string[];
+          readonly hasBta: boolean;
+          readonly hint: FxMaterialHint | undefined;
+        }
+        interface BtaBinding {
+          readonly mats: ThreeNamespace.MeshBasicMaterial[];
+          readonly track: BtaMaterialTrack;
+        }
         interface ActiveEffectRuntime {
           readonly meta: EffectLayerMeta;
           readonly root: ThreeNamespace.Group;
           readonly mixer: ThreeNamespace.AnimationMixer;
-          readonly materialsByName: Map<string, ThreeNamespace.MeshBasicMaterial>;
-          readonly hintsByName: Map<string, FxMaterialHint>;
+          readonly maxTime: number;
+          readonly bmaBindings: readonly BmaBinding[];
+          readonly btpBindings: readonly BtpBinding[];
+          readonly btaBindings: readonly BtaBinding[];
           readonly billboardBones: ThreeNamespace.Bone[];
           readonly billboardYBones: ThreeNamespace.Bone[];
         }
@@ -1654,7 +1688,7 @@ export class Cutscene3DOverlay {
         for (let i = 0; i < activeEffectsMeta.length; i++) {
           const em = activeEffectsMeta[i];
           const eGltf = loadedEffectsGltf[i];
-          const materialsByName = new Map<string, ThreeNamespace.MeshBasicMaterial>();
+          const materialsByName = new Map<string, ThreeNamespace.MeshBasicMaterial[]>();
           const hintsByName = new Map<string, FxMaterialHint>();
           const billboardBones: ThreeNamespace.Bone[] = [];
           const billboardYBones: ThreeNamespace.Bone[] = [];
@@ -1662,6 +1696,7 @@ export class Cutscene3DOverlay {
           const btaMats = em.bta?.materials ?? {};
           const bbSet = new Set(em.billboardNodes ?? []);
           const bbySet = new Set(em.billboardYNodes ?? []);
+          let additiveCountInLayer = 0;
 
           eGltf.scene.traverse((obj) => {
             const bone = obj as ThreeNamespace.Bone;
@@ -1685,19 +1720,21 @@ export class Cutscene3DOverlay {
                 hintsByName.set(mat.name, hint);
               }
 
-              let texMap = mat.map;
-              if (texMap && btaMats[mat.name]) {
-                texMap = texMap.clone();
-                texMap.needsUpdate = true;
-              }
-              configureNdsTexture(texMap, hint);
-
               const alphaMode = hint?.alphaMode ?? 'blend';
               const isAdditive = hint?.blendHint === 'additive';
               const isOpaque = alphaMode === 'opaque' && !isAdditive;
               const isMask = alphaMode === 'mask' && !isAdditive;
               const isBlend = !isOpaque && !isMask;
               if (isBlend) hasTranslucent = true;
+              if (isAdditive) additiveCountInLayer += 1;
+
+              let texMap = mat.map;
+              if (texMap && btaMats[mat.name]) {
+                texMap = texMap.clone();
+                texMap.needsUpdate = true;
+              }
+              // Filtrado lineal limpio en auras/halos translúcidos; Nearest nítido en opacos/máscaras pixel-art
+              configureNdsTexture(texMap, hint, isBlend);
 
               const basic = new THREE.MeshBasicMaterial({
                 name: mat.name,
@@ -1717,6 +1754,29 @@ export class Cutscene3DOverlay {
                 hasFullSpaceBackdrop,
                 elementLabel: elKey,
               });
+
+              // Cubrir 16:9 limpiamente en quads de flash blanco puro diseñados para 4:3 DS (ej. z_white_2 en Cañón de meteoritos).
+              // En SkinnedMesh el scale del nodo lo sobrescribe el hueso, por lo que escalamos la geometría alrededor de su centroide.
+              const triCount = mesh.geometry?.index
+                ? mesh.geometry.index.count / 3
+                : (mesh.geometry?.attributes?.position?.count ?? 0) / 3;
+              if (triCount <= 4 && /(white|flash|fade)/i.test(basic.name) && basic.map) {
+                const luma = inspectTextureLuma(basic.map);
+                if (luma && luma.avgLum > 245 && luma.avgAlpha > 245) {
+                  mesh.geometry.computeBoundingBox();
+                  const bb = mesh.geometry.boundingBox;
+                  if (bb) {
+                    const cx = (bb.min.x + bb.max.x) * 0.5;
+                    const cy = (bb.min.y + bb.max.y) * 0.5;
+                    const cz = (bb.min.z + bb.max.z) * 0.5;
+                    mesh.geometry.translate(-cx, -cy, -cz);
+                    mesh.geometry.scale(1.8, 1.8, 1.8);
+                    mesh.geometry.translate(cx, cy, cz);
+                    mesh.geometry.computeBoundingSphere();
+                  }
+                }
+              }
+
               if (basic.transparent) {
                 hasTranslucent = true;
               }
@@ -1726,23 +1786,86 @@ export class Cutscene3DOverlay {
               } else {
                 mesh.material = basic;
               }
-              materialsByName.set(basic.name, basic);
+              let list = materialsByName.get(basic.name);
+              if (!list) {
+                list = [];
+                materialsByName.set(basic.name, list);
+              }
+              list.push(basic);
             }
 
             mesh.renderOrder = hasTranslucent ? 12 + i * 2 : 2 + i;
           });
 
+          // Evitar blanqueado excesivo cuando se apilan muchas capas AdditiveBlending en el mismo efecto
+          if (additiveCountInLayer >= 4) {
+            for (const list of materialsByName.values()) {
+              for (const m of list) {
+                if (m.blending === THREE.AdditiveBlending) {
+                  const prevCap = typeof m.userData?.maxOpacityInStadium === 'number'
+                    ? (m.userData.maxOpacityInStadium as number)
+                    : 1;
+                  m.userData.maxOpacityInStadium = Math.min(prevCap, 0.85);
+                }
+              }
+            }
+          }
+
+          // Pre-compilar bindings planos (cero Object.entries en tick)
+          const bmaBindings: BmaBinding[] = [];
+          for (const [mname, track] of Object.entries(em.bma?.materials ?? {})) {
+            const mats = materialsByName.get(mname);
+            if (!mats || mats.length === 0) continue;
+            let diffuseConst: readonly number[] | null = null;
+            let diffuseFrames: readonly (readonly number[])[] | null = null;
+            if (Array.isArray(track.diffuse) && track.diffuse.length > 0) {
+              if (typeof track.diffuse[0] === 'number') {
+                diffuseConst = track.diffuse as readonly number[];
+              } else {
+                diffuseFrames = track.diffuse as readonly (readonly number[])[];
+              }
+            }
+            bmaBindings.push({ mats, alpha: track.alpha, diffuseConst, diffuseFrames });
+          }
+
+          const btpBindings: BtpBinding[] = [];
+          for (const [mname, texList] of Object.entries(em.btp?.materials ?? {})) {
+            const mats = materialsByName.get(mname);
+            if (!mats || mats.length === 0 || texList.length === 0) continue;
+            btpBindings.push({
+              name: mname,
+              mats,
+              texList,
+              hasBta: Boolean(btaMats[mname]),
+              hint: hintsByName.get(mname),
+            });
+          }
+
+          const btaBindings: BtaBinding[] = [];
+          for (const [mname, track] of Object.entries(btaMats)) {
+            const mats = materialsByName.get(mname);
+            if (!mats || mats.length === 0) continue;
+            btaBindings.push({ mats, track });
+          }
+
           scene.add(eGltf.scene);
           const mixer = new THREE.AnimationMixer(eGltf.scene);
+          let maxTime = 0;
           if (eGltf.animations[0]) {
-            mixer.clipAction(eGltf.animations[0]).play();
+            const eAct = mixer.clipAction(eGltf.animations[0]);
+            eAct.setLoop(THREE.LoopOnce, 1);
+            eAct.clampWhenFinished = true;
+            eAct.play();
+            maxTime = Math.max(0, eGltf.animations[0].duration - 1e-4);
           }
           fxRuntimes.push({
             meta: em,
             root: eGltf.scene,
             mixer,
-            materialsByName,
-            hintsByName,
+            maxTime,
+            bmaBindings,
+            btpBindings,
+            btaBindings,
             billboardBones,
             billboardYBones,
           });
@@ -1788,6 +1911,14 @@ export class Cutscene3DOverlay {
         const tmpCamPos = new THREE.Vector3();
         const tmpYAxis = new THREE.Vector3(0, 1, 0);
         const tmpZFallback = new THREE.Vector3(0, 0, -1);
+
+        // Precompilar shaders y subir texturas a GPU antes de arrancar el reloj visual (cero tirones en el frame 1)
+        try {
+          renderer.compile(scene, camera);
+          renderer.render(scene, camera);
+        } catch {
+          // ignore if context was lost
+        }
 
         const startTs = performance.now();
         let exitTriggered = false;
@@ -1845,8 +1976,9 @@ export class Cutscene3DOverlay {
             lastCutIndex = cut.index;
           }
 
-          // 1. Actores
-          for (const ar of actorRuntimes) {
+          // 1. Actores (clamped a maxTime para no volver nunca a T-pose por LoopRepeat)
+          for (let ai = 0; ai < actorRuntimes.length; ai++) {
+            const ar = actorRuntimes[ai];
             let range: readonly [number, number] | null | undefined;
             if (cut.actorRanges && ar.spec.slot in cut.actorRanges) {
               range = cut.actorRanges[ar.spec.slot];
@@ -1860,7 +1992,8 @@ export class Cutscene3DOverlay {
 
             if (range) {
               ar.root.visible = true;
-              ar.mixer.setTime(mapCutRange(range, offset) / fps);
+              const t = Math.min(ar.maxTime, mapCutRange(range, offset) / fps);
+              ar.mixer.setTime(t >= 0 ? t : 0);
             } else {
               ar.root.visible = false;
             }
@@ -1870,7 +2003,8 @@ export class Cutscene3DOverlay {
           if (ballMixer && ballRoot) {
             if (cut.ballRange) {
               ballRoot.visible = true;
-              ballMixer.setTime(mapCutRange(cut.ballRange, offset) / fps);
+              const bt = Math.min(ballMaxTime, mapCutRange(cut.ballRange, offset) / fps);
+              ballMixer.setTime(bt >= 0 ? bt : 0);
               if (ballHaloSprite && ballAnchorBone) {
                 ballRoot.updateMatrixWorld(true);
                 ballAnchorBone.getWorldPosition(tmpWorldPos);
@@ -1948,8 +2082,9 @@ export class Cutscene3DOverlay {
             }
           }
 
-          // 4. Efectos (BCA0 + BMA0 interpolado + BTA0 interpolado + BTP0 + BB/BBY)
-          for (const fx of fxRuntimes) {
+          // 4. Efectos (BCA0 + BMA0 + BTP0 + BTA0 sobre TODAS las instancias duplicadas, 0 asignaciones por frame)
+          for (let fi = 0; fi < fxRuntimes.length; fi++) {
+            const fx = fxRuntimes[fi];
             const eRange = cut.effectRanges[fx.meta.index];
             if (!eRange) {
               fx.root.visible = false;
@@ -1961,13 +2096,13 @@ export class Cutscene3DOverlay {
             const ef0 = Math.min(maxF, Math.floor(eFrame));
             const ef1 = Math.min(maxF, Math.min(eRange[1], ef0 + 1));
             const eFrac = eFrame - Math.floor(eFrame);
-            fx.mixer.setTime(eFrame / fps);
+            const et = Math.min(fx.maxTime, eFrame / fps);
+            fx.mixer.setTime(et >= 0 ? et : 0);
 
-            const bmaMats = fx.meta.bma?.materials ?? {};
-            for (const [mname, track] of Object.entries(bmaMats)) {
-              const mat = fx.materialsByName.get(mname);
-              if (!mat) continue;
-              const alphaArr = track.alpha;
+            const bmaList = fx.bmaBindings;
+            for (let bi = 0; bi < bmaList.length; bi++) {
+              const b = bmaList[bi];
+              const alphaArr = b.alpha;
               const rawA = alphaArr
                 ? lerpNum(
                     alphaArr[Math.min(ef0, alphaArr.length - 1)],
@@ -1975,75 +2110,92 @@ export class Cutscene3DOverlay {
                     eFrac,
                   )
                 : 1;
-              const maxCap = typeof mat.userData?.maxOpacityInStadium === 'number'
-                ? (mat.userData.maxOpacityInStadium as number)
-                : 1;
-              const a = Math.min(rawA, maxCap);
-              mat.opacity = a;
-              mat.visible = a > 0.01;
-              if (maxCap < 1 && !mat.map) {
-                // Velo negro puro sustituido por tinte atmosférico: conservar el tinte sin volverlo negro BMA
-                continue;
+              let rgbR = 1;
+              let rgbG = 1;
+              let rgbB = 1;
+              let hasRgb = false;
+              if (b.diffuseConst) {
+                rgbR = b.diffuseConst[0];
+                rgbG = b.diffuseConst[1];
+                rgbB = b.diffuseConst[2];
+                hasRgb = true;
+              } else if (b.diffuseFrames) {
+                const d0 = b.diffuseFrames[Math.min(ef0, b.diffuseFrames.length - 1)];
+                const d1 = b.diffuseFrames[Math.min(ef1, b.diffuseFrames.length - 1)];
+                if (d0 && d1 && d0.length >= 3 && d1.length >= 3) {
+                  rgbR = lerpNum(d0[0], d1[0], eFrac);
+                  rgbG = lerpNum(d0[1], d1[1], eFrac);
+                  rgbB = lerpNum(d0[2], d1[2], eFrac);
+                  hasRgb = true;
+                }
               }
-              if (Array.isArray(track.diffuse) && track.diffuse.length > 0) {
-                if (typeof track.diffuse[0] === 'number') {
-                  const d = track.diffuse as readonly number[];
-                  mat.color.setRGB(d[0], d[1], d[2]);
-                } else {
-                  const framesRgb = track.diffuse as readonly (readonly number[])[];
-                  const d0 = framesRgb[Math.min(ef0, framesRgb.length - 1)];
-                  const d1 = framesRgb[Math.min(ef1, framesRgb.length - 1)];
-                  if (d0 && d1 && d0.length >= 3 && d1.length >= 3) {
-                    mat.color.setRGB(
-                      lerpNum(d0[0], d1[0], eFrac),
-                      lerpNum(d0[1], d1[1], eFrac),
-                      lerpNum(d0[2], d1[2], eFrac),
-                    );
-                  }
+
+              const mats = b.mats;
+              for (let mi = 0; mi < mats.length; mi++) {
+                const mat = mats[mi];
+                const maxCap = typeof mat.userData?.maxOpacityInStadium === 'number'
+                  ? (mat.userData.maxOpacityInStadium as number)
+                  : 1;
+                const a = Math.min(rawA, maxCap);
+                mat.opacity = a;
+                mat.visible = a > 0.01;
+                if (maxCap < 1 && !mat.map) {
+                  continue;
+                }
+                if (hasRgb) {
+                  mat.color.setRGB(rgbR, rgbG, rgbB);
                 }
               }
             }
 
-            // BTP0 ANTES que BTA0: así si el material tiene ambos, el nuevo frame del flipbook recibe el UV SRT0 en el mismo tick
-            const btpMats = fx.meta.btp?.materials ?? {};
-            const btaMats = fx.meta.bta?.materials ?? {};
-            for (const [mname, texList] of Object.entries(btpMats)) {
-              const mat = fx.materialsByName.get(mname);
-              if (!mat || texList.length === 0) continue;
-              const tname = texList[Math.min(ef0, texList.length - 1)];
-              let tex =
+            // BTP0 ANTES que BTA0: el nuevo frame del flipbook recibe el UV SRT0 en el mismo tick
+            const btpList = fx.btpBindings;
+            for (let pi = 0; pi < btpList.length; pi++) {
+              const b = btpList[pi];
+              const tname = b.texList[Math.min(ef0, b.texList.length - 1)];
+              const baseTex =
                 fxTexturesByName.get(`e${fx.meta.index}_${tname}`) ?? fxTexturesByName.get(tname);
-              if (tex && mat.map !== tex) {
-                if (btaMats[mname]) {
-                  tex = tex.clone();
+              if (!baseTex) continue;
+              const mats = b.mats;
+              for (let mi = 0; mi < mats.length; mi++) {
+                const mat = mats[mi];
+                if (mat.userData?.lastBtpKey === tname) continue;
+                let tex = baseTex;
+                if (b.hasBta) {
+                  tex = baseTex.clone();
                   tex.needsUpdate = true;
                   allTexturesToDispose.add(tex);
                 }
-                const hint = fx.hintsByName.get(mname);
-                if (hint?.wrapS) tex.wrapS = mapWrapMode(THREE, hint.wrapS);
-                if (hint?.wrapT) tex.wrapT = mapWrapMode(THREE, hint.wrapT);
+                if (b.hint?.wrapS) tex.wrapS = mapWrapMode(THREE, b.hint.wrapS);
+                if (b.hint?.wrapT) tex.wrapT = mapWrapMode(THREE, b.hint.wrapT);
                 mat.map = tex;
+                mat.userData.lastBtpKey = tname;
                 mat.needsUpdate = true;
               }
             }
 
-            for (const [mname, track] of Object.entries(btaMats)) {
-              const mat = fx.materialsByName.get(mname);
-              const tex = mat?.map;
-              if (!tex) continue;
-              const scS = sampleTrackInterp(track.scaleS, ef0, ef1, eFrac, 1);
-              const scT = sampleTrackInterp(track.scaleT, ef0, ef1, eFrac, 1);
-              const rot = sampleAngleInterp(track.rot, ef0, ef1, eFrac, 0);
-              const trS = sampleTrackInterp(track.transS, ef0, ef1, eFrac, 0);
-              const trT = sampleTrackInterp(track.transT, ef0, ef1, eFrac, 0);
-              tex.repeat.set(scS, scT);
-              tex.offset.set(trS, trT);
-              tex.rotation = rot;
+            const btaList = fx.btaBindings;
+            for (let ti = 0; ti < btaList.length; ti++) {
+              const b = btaList[ti];
+              const scS = sampleTrackInterp(b.track.scaleS, ef0, ef1, eFrac, 1);
+              const scT = sampleTrackInterp(b.track.scaleT, ef0, ef1, eFrac, 1);
+              const rot = sampleAngleInterp(b.track.rot, ef0, ef1, eFrac, 0);
+              const trS = sampleTrackInterp(b.track.transS, ef0, ef1, eFrac, 0);
+              const trT = sampleTrackInterp(b.track.transT, ef0, ef1, eFrac, 0);
+              const mats = b.mats;
+              for (let mi = 0; mi < mats.length; mi++) {
+                const tex = mats[mi].map;
+                if (!tex) continue;
+                tex.repeat.set(scS, scT);
+                tex.offset.set(trS, trT);
+                tex.rotation = rot;
+              }
             }
 
             if (fx.billboardBones.length > 0 || fx.billboardYBones.length > 0) {
               fx.root.updateMatrixWorld(true);
-              for (const bone of fx.billboardBones) {
+              for (let bi = 0; bi < fx.billboardBones.length; bi++) {
+                const bone = fx.billboardBones[bi];
                 if (!bone.parent) continue;
                 bone.parent.getWorldQuaternion(tmpParentQuat);
                 tmpQuat.copy(tmpParentQuat).invert().multiply(camera.quaternion);
@@ -2052,7 +2204,8 @@ export class Cutscene3DOverlay {
               }
               if (fx.billboardYBones.length > 0) {
                 camera.getWorldPosition(tmpCamPos);
-                for (const bone of fx.billboardYBones) {
+                for (let bi = 0; bi < fx.billboardYBones.length; bi++) {
+                  const bone = fx.billboardYBones[bi];
                   if (!bone.parent) continue;
                   bone.getWorldPosition(tmpWorldPos);
                   const dx = tmpCamPos.x - tmpWorldPos.x;
