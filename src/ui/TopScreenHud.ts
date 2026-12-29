@@ -10,7 +10,7 @@ export type CutsceneBackgroundMode = 'stadium' | 'black';
 export type CutsceneSpeedMode = 1 | 1.5;
 
 const CUTSCENE_MODE_STORAGE_KEY = 'ie2_pvp_cutscene_mode_v1';
-const CUTSCENE_BG_STORAGE_KEY = 'ie2_pvp_cutscene_bg_v1';
+const CUTSCENE_BG_STORAGE_KEY = 'ie2_cutscene_bg_v2';
 const CUTSCENE_SPEED_STORAGE_KEY = 'ie2_pvp_cutscene_speed_v1';
 
 export function loadCutsceneFrequencyMode(): CutsceneFrequencyMode {
@@ -345,9 +345,9 @@ export class TopScreenHud {
             type="button"
             class="hud-cutscene-bg-btn"
             data-role="cutscene-bg-toggle"
-            title="Alternar fondo de cinemáticas 3D (Campo o Negro)"
+            title="Fondo de cinemáticas 3D: Campo (estadio) o Negro"
           >
-            ${this.cutsceneBgMode === 'stadium' ? '🏟️ Campo' : '⬛ Negro'}
+            ${this.cutsceneBgMode === 'stadium' ? '🏟️ Campo' : '■ Negro'}
           </button>
 
           <div class="audio-ctrl-group audio-ctrl-group--hud" data-role="hud-audio-ctrl">
@@ -848,7 +848,7 @@ export class TopScreenHud {
 
   public setCutsceneBgMode(mode: CutsceneBackgroundMode): void {
     this.cutsceneBgMode = mode;
-    this.cutsceneBgToggleBtn.textContent = mode === 'stadium' ? '🏟️ Campo' : '⬛ Negro';
+    this.cutsceneBgToggleBtn.textContent = mode === 'stadium' ? '🏟️ Campo' : '■ Negro';
     saveCutsceneBackgroundMode(mode);
   }
 

@@ -411,47 +411,251 @@ function createBallHaloTexture(THREE: typeof ThreeNamespace, colorHex: string): 
   return tex;
 }
 
-interface StadiumEnvironmentHandle {
+export interface StadiumEnvironmentHandle {
   readonly group: ThreeNamespace.Group;
   readonly groundMesh: ThreeNamespace.Mesh;
   readonly textures: ThreeNamespace.Texture[];
+  readonly backgroundColor: ThreeNamespace.Color;
+  readonly fog: ThreeNamespace.FogExp2;
+}
+
+export function detectFullSpaceBackdrop(
+  effects: readonly { readonly fxMaterialHints?: Readonly<Record<string, FxMaterialHint>> }[],
+): boolean {
+  return effects.some((em) =>
+    Object.keys(em.fxMaterialHints ?? {}).some((mname) =>
+      /space_cylind|space_bg|stop_bg|universe|galaxy|dome/i.test(mname),
+    ),
+  );
+}
+
+let texInspectCanvas: HTMLCanvasElement | null = null;
+let texInspectCtx: CanvasRenderingContext2D | null = null;
+
+function inspectTextureLuma(
+  tex: ThreeNamespace.Texture | null | undefined,
+): { avgLum: number; maxLum: number; avgAlpha: number } | null {
+  if (!tex || !tex.image || typeof document === 'undefined') {
+    return null;
+  }
+  const img = tex.image as CanvasImageSource & { width?: number; height?: number };
+  const iw = img.width ?? 0;
+  const ih = img.height ?? 0;
+  if (iw <= 0 || ih <= 0) {
+    return null;
+  }
+  try {
+    if (!texInspectCanvas) {
+      texInspectCanvas = document.createElement('canvas');
+      texInspectCanvas.width = 16;
+      texInspectCanvas.height = 16;
+      texInspectCtx = texInspectCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    if (!texInspectCtx) return null;
+    texInspectCtx.clearRect(0, 0, 16, 16);
+    texInspectCtx.drawImage(img, 0, 0, 16, 16);
+    const data = texInspectCtx.getImageData(0, 0, 16, 16).data;
+    let sumLum = 0;
+    let maxLum = 0;
+    let sumA = 0;
+    const count = 16 * 16;
+    for (let i = 0; i < data.length; i += 4) {
+      const lum = (data[i] + data[i + 1] + data[i + 2]) / 3;
+      sumLum += lum;
+      if (lum > maxLum) maxLum = lum;
+      sumA += data[i + 3];
+    }
+    return {
+      avgLum: sumLum / count,
+      maxLum,
+      avgAlpha: sumA / count,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function getGeometryMaxVertexColor(mesh: ThreeNamespace.Mesh): number {
+  const attr = mesh.geometry?.attributes?.color;
+  if (!attr || attr.count === 0) return 0;
+  let maxVal = 0;
+  const step = Math.max(1, Math.floor(attr.count / 64));
+  for (let i = 0; i < attr.count; i += step) {
+    const v = Math.max(attr.getX(i), attr.getY(i), attr.getZ(i));
+    if (v > maxVal) maxVal = v;
+  }
+  return maxVal;
 }
 
 /**
- * Entorno de estadio/campo pixel-art ligero optimizado para contraste con personajes y efectos:
- *  - Césped con franjas alternas, halo suave de focos de estadio y líneas blancas limpias.
- *  - `FrontSide` en el suelo + auto-ocultado cuando la cámara baja de `y = 1.2` o el efecto tiene túnel espacial.
- *  - Porterías con red reticulada sutil y cielo nocturno degradado de alto contraste.
+ * Evita que mallas de fondo/velo negro puro de `eff.pkb` (diseñadas para la DS sobre fondo negro)
+ * tapen por completo el estadio 3D en modo `Campo`:
+ *  - Si una textura/malla es negro puro plano (`maxLum < 26`, opaca, sin color de vértice brillante),
+ *    la convierte en un velo atmosférico sutil translúcido tintado hacia el elemento en lugar de negro 100%.
+ *  - Si un domo/cilindro grande (`radius > 40`) es muy oscuro sin estrellas brillantes, limita su opacidad
+ *    para mantener legibles el estadio, el cielo y los jugadores.
  */
-function buildStadiumEnvironment(
+export function prepareEffectMaterialForStadium(
+  THREE: typeof ThreeNamespace,
+  mat: ThreeNamespace.MeshBasicMaterial,
+  mesh: ThreeNamespace.Mesh,
+  opts: {
+    readonly bgMode: CutsceneBackgroundMode;
+    readonly hasFullSpaceBackdrop: boolean;
+    readonly elementLabel?: string;
+  },
+): void {
+  if (opts.bgMode !== 'stadium') {
+    return;
+  }
+  if (mat.blending === THREE.AdditiveBlending) {
+    return;
+  }
+
+  const luma = inspectTextureLuma(mat.map);
+  if (!luma) {
+    return;
+  }
+
+  if (!mesh.geometry.boundingSphere) {
+    mesh.geometry.computeBoundingSphere();
+  }
+  const radius = mesh.geometry.boundingSphere?.radius ?? 0;
+  const nameLower = (mat.name || '').toLowerCase();
+  const isBackdropNamed =
+    /(ryuhai|black|kuro|_bg|back|space|fade|screen|dark|night|sky|dome|world)/i.test(nameLower);
+  const maxVc = mat.vertexColors ? getGeometryMaxVertexColor(mesh) : 0;
+
+  // Caso 1: Malla/velo negro puro plano (ej. Gsmash_ryuhai1, Material62, Material5668, _00_space, Material5701, Material6)
+  // Nota: una textura rgb=(0,0,0) multiplicada por cualquier vertexColor sigue produciendo negro puro.
+  const isPureBlackVeil = luma.maxLum < 24 && luma.avgLum < 12 && luma.avgAlpha > 200;
+  if (isPureBlackVeil && (radius > 10 || isBackdropNamed)) {
+    const elKey = (opts.elementLabel ?? 'AIRE').toUpperCase();
+    const tintHex =
+      elKey === 'FUEGO'
+        ? 0x3b1d2e
+        : elKey === 'BOSQUE'
+          ? 0x163830
+          : elKey === 'MONTANA'
+            ? 0x3b2d18
+            : 0x162b52;
+    // Sustituir el negro sólido por un halo/velo atmosférico translúcido que deja ver el estadio y la acción
+    mat.map = null;
+    mat.color.setHex(tintHex);
+    mat.transparent = true;
+    mat.depthWrite = false;
+    const capOpacity = radius > 120 || isBackdropNamed ? 0.24 : 0.16;
+    mat.opacity = Math.min(mat.opacity, capOpacity);
+    mat.userData.maxOpacityInStadium = capOpacity;
+    mat.needsUpdate = true;
+    return;
+  }
+
+  // Caso 2: Domo o fondo muy oscuro de gran tamaño (ej. Material19_copy, ast_ryuhai, black en 102410)
+  const isDarkLargeBackdrop =
+    (radius > 45 || isBackdropNamed) && luma.avgLum < 38 && luma.maxLum < 120 && luma.avgAlpha > 160;
+  if (isDarkLargeBackdrop) {
+    mat.transparent = true;
+    mat.depthWrite = false;
+    const capOpacity = opts.hasFullSpaceBackdrop ? 0.52 : 0.34;
+    mat.opacity = Math.min(mat.opacity, capOpacity);
+    mat.userData.maxOpacityInStadium = capOpacity;
+    mat.needsUpdate = true;
+    return;
+  }
+
+  // Caso 3: Fondo espacial/dimensional oscuro o con nombre de fondo gigante (ej. black en 102410, space_cylind, a_space_2, stop_bg):
+  // mantener colores/estrellas vivos en semitransparencia para que el vórtice destaque sobre la atmósfera sin negro plano
+  if (isBackdropNamed && luma.avgLum < 56 && luma.avgAlpha > 110 && radius > 35) {
+    mat.transparent = true;
+    mat.depthWrite = false;
+    const capOpacity = radius > 150 ? 0.38 : 0.58;
+    mat.opacity = Math.min(mat.opacity, capOpacity);
+    mat.userData.maxOpacityInStadium = capOpacity;
+    mat.needsUpdate = true;
+  }
+  void maxVc;
+}
+
+/**
+ * Entorno de estadio/campo 3D luminoso estilo anime Inazuma Eleven:
+ *  - Domo de cielo azul/atardecer con nubes y horizonte verde (o atmósfera cósmica elemental en técnicas espaciales).
+ *  - Césped amplio (delantal exterior 2200×2200 + campo nítido 560×820 con franjas y líneas blancas).
+ *  - `FrontSide` en el césped sin apagado brusco en cámaras bajas (`y < 1.2`): siempre visible y sin pantallas negras.
+ *  - Porterías con red reticulada completa, vallas publicitarias, gradas coloridas y torres de focos.
+ */
+export function buildStadiumEnvironment(
   THREE: typeof ThreeNamespace,
   hasFullSpaceBackdrop: boolean,
+  elementLabel = 'AIRE',
 ): StadiumEnvironmentHandle {
   const group = new THREE.Group();
   const textures: ThreeNamespace.Texture[] = [];
 
-  // 1. Cielo nocturno/atardecer de estadio en esfera BackSide
+  // 1. Domo de cielo/horizonte atmosférico real (`BackSide`, nunca vacío negro plano)
   const skyCanvas = document.createElement('canvas');
-  skyCanvas.width = 4;
+  skyCanvas.width = 256;
   skyCanvas.height = 128;
   const skyCtx = skyCanvas.getContext('2d');
   if (skyCtx) {
     const grad = skyCtx.createLinearGradient(0, 0, 0, 128);
-    grad.addColorStop(0.0, '#030712');
-    grad.addColorStop(0.32, '#0a1630');
-    grad.addColorStop(0.52, '#132a4f');
-    grad.addColorStop(0.62, '#1c3e66');
-    grad.addColorStop(0.70, '#0d2229');
-    grad.addColorStop(1.0, '#040a10');
-    skyCtx.fillStyle = grad;
-    skyCtx.fillRect(0, 0, 4, 128);
+    if (hasFullSpaceBackdrop) {
+      const el = elementLabel.toUpperCase();
+      const midBand =
+        el === 'FUEGO'
+          ? '#4a1d3d'
+          : el === 'BOSQUE'
+            ? '#16424a'
+            : el === 'MONTANA'
+              ? '#42311b'
+              : '#1e3a78';
+      grad.addColorStop(0.0, '#101d42');
+      grad.addColorStop(0.35, midBand);
+      grad.addColorStop(0.55, '#2b4c8c');
+      grad.addColorStop(0.75, '#19325e');
+      grad.addColorStop(1.0, '#102042');
+      skyCtx.fillStyle = grad;
+      skyCtx.fillRect(0, 0, 256, 128);
+      // Estrellas luminosas suaves para profundidad cósmica
+      for (let i = 0; i < 95; i++) {
+        const sx = (i * 73 + 17) % 256;
+        const sy = (i * 41 + 9) % 118;
+        const r = i % 5 === 0 ? 1.7 : 1.0;
+        skyCtx.fillStyle = i % 3 === 0 ? 'rgba(224,242,254,0.85)' : 'rgba(254,240,138,0.65)';
+        skyCtx.fillRect(sx, sy, r, r);
+      }
+    } else {
+      // Cielo luminoso de estadio Inazuma Eleven (azul vivo -> horizonte soleado -> perímetro verde)
+      grad.addColorStop(0.0, '#1d4ed8');
+      grad.addColorStop(0.24, '#3b82f6');
+      grad.addColorStop(0.42, '#7dd3fc');
+      grad.addColorStop(0.50, '#dbeafe');
+      grad.addColorStop(0.54, '#2d7a3e');
+      grad.addColorStop(0.72, '#1f612d');
+      grad.addColorStop(1.0, '#154721');
+      skyCtx.fillStyle = grad;
+      skyCtx.fillRect(0, 0, 256, 128);
+
+      // Nubes suaves estilo anime en la mitad superior del cielo
+      skyCtx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+      for (let i = 0; i < 14; i++) {
+        const cx = (i * 47 + 12) % 256;
+        const cy = 22 + (i % 4) * 9;
+        const cw = 26 + (i % 3) * 14;
+        const ch = 5 + (i % 2) * 3;
+        skyCtx.beginPath();
+        skyCtx.ellipse(cx, cy, cw, ch, 0, 0, Math.PI * 2);
+        skyCtx.fill();
+      }
+    }
   }
   const skyTex = new THREE.CanvasTexture(skyCanvas);
   skyTex.colorSpace = THREE.SRGBColorSpace;
+  skyTex.wrapS = THREE.RepeatWrapping;
   skyTex.needsUpdate = true;
   textures.push(skyTex);
 
-  const skyGeo = new THREE.SphereGeometry(880, 20, 14);
+  const skyGeo = new THREE.SphereGeometry(1250, 24, 16);
   const skyMat = new THREE.MeshBasicMaterial({
     map: skyTex,
     side: THREE.BackSide,
@@ -459,59 +663,78 @@ function buildStadiumEnvironment(
     fog: false,
   });
   const skyMesh = new THREE.Mesh(skyGeo, skyMat);
-  skyMesh.renderOrder = -20;
+  skyMesh.renderOrder = -30;
   group.add(skyMesh);
 
-  // 2. Césped pixel-art con franjas, luz de focos sutil y líneas blancas nítidas
+  // 2. Delantal exterior de césped amplio (2200×2200) para eliminar cualquier borde negro en giros amplios
+  const apronGeo = new THREE.PlaneGeometry(2200, 2200);
+  const apronMat = new THREE.MeshBasicMaterial({
+    color: hasFullSpaceBackdrop ? 0x162952 : 0x1f682e,
+    side: THREE.FrontSide,
+  });
+  const apronMesh = new THREE.Mesh(apronGeo, apronMat);
+  apronMesh.rotation.x = -Math.PI / 2;
+  apronMesh.position.set(0, -0.35, 0);
+  apronMesh.renderOrder = -15;
+  apronMesh.visible = !hasFullSpaceBackdrop;
+  group.add(apronMesh);
+
+  // 3. Césped principal nítido (512×512) con franjas vibrantes, líneas blancas reglamentarias y luz de estadio
   const turfCanvas = document.createElement('canvas');
-  turfCanvas.width = 256;
-  turfCanvas.height = 256;
+  turfCanvas.width = 512;
+  turfCanvas.height = 512;
   const ctx = turfCanvas.getContext('2d');
   if (ctx) {
-    const stripes = 16;
+    const stripes = 18;
     const stripeH = turfCanvas.height / stripes;
     for (let i = 0; i < stripes; i++) {
-      ctx.fillStyle = i % 2 === 0 ? '#1b5a27' : '#236d30';
+      ctx.fillStyle = i % 2 === 0 ? '#247c35' : '#2f9641';
       ctx.fillRect(0, i * stripeH, turfCanvas.width, stripeH);
     }
-    // Textura fina pixel-art de césped
-    ctx.fillStyle = 'rgba(255,255,255,0.035)';
-    for (let y = 0; y < 256; y += 8) {
-      for (let x = (y % 16) / 2; x < 256; x += 16) {
-        ctx.fillRect(x, y, 4, 2);
+    // Grano fino pixel-art de hierba
+    ctx.fillStyle = 'rgba(255,255,255,0.045)';
+    for (let y = 0; y < 512; y += 12) {
+      for (let x = (y % 24) / 2; x < 512; x += 24) {
+        ctx.fillRect(x, y, 5, 2);
       }
     }
-    // Halo radial sutil de iluminación de estadio en el centro
-    const spot = ctx.createRadialGradient(128, 128, 12, 128, 128, 138);
-    spot.addColorStop(0, 'rgba(255, 255, 220, 0.12)');
-    spot.addColorStop(0.65, 'rgba(0, 0, 0, 0)');
-    spot.addColorStop(1, 'rgba(2, 10, 22, 0.34)');
+    // Halo radial luminoso del estadio en el centro
+    const spot = ctx.createRadialGradient(256, 256, 24, 256, 256, 280);
+    spot.addColorStop(0, 'rgba(255, 255, 230, 0.14)');
+    spot.addColorStop(0.7, 'rgba(255, 255, 255, 0)');
+    spot.addColorStop(1, 'rgba(10, 42, 20, 0.22)');
     ctx.fillStyle = spot;
-    ctx.fillRect(0, 0, 256, 256);
+    ctx.fillRect(0, 0, 512, 512);
 
-    // Líneas blancas del terreno
-    ctx.strokeStyle = 'rgba(248,250,252,0.82)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(16, 16, 224, 224);
+    // Líneas blancas nítidas del terreno
+    ctx.strokeStyle = 'rgba(255,255,255,0.92)';
+    ctx.lineWidth = 5;
+    ctx.strokeRect(26, 26, 460, 460);
     ctx.beginPath();
-    ctx.moveTo(16, 128);
-    ctx.lineTo(240, 128);
+    ctx.moveTo(26, 256);
+    ctx.lineTo(486, 256);
     ctx.stroke();
     ctx.beginPath();
-    ctx.arc(128, 128, 28, 0, Math.PI * 2);
+    ctx.arc(256, 256, 56, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.strokeRect(72, 16, 112, 36);
-    ctx.strokeRect(72, 204, 112, 36);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.beginPath();
+    ctx.arc(256, 256, 5, 0, Math.PI * 2);
+    ctx.fill();
+    // Áreas grandes y pequeñas
+    ctx.strokeRect(136, 26, 240, 74);
+    ctx.strokeRect(136, 412, 240, 74);
+    ctx.strokeRect(196, 26, 120, 32);
+    ctx.strokeRect(196, 454, 120, 32);
   }
   const turfTex = new THREE.CanvasTexture(turfCanvas);
-  turfTex.magFilter = THREE.NearestFilter;
-  turfTex.minFilter = THREE.NearestFilter;
-  turfTex.generateMipmaps = false;
+  turfTex.magFilter = THREE.LinearFilter;
+  turfTex.minFilter = THREE.LinearMipmapLinearFilter;
   turfTex.colorSpace = THREE.SRGBColorSpace;
   turfTex.needsUpdate = true;
   textures.push(turfTex);
 
-  const groundGeo = new THREE.PlaneGeometry(520, 740);
+  const groundGeo = new THREE.PlaneGeometry(580, 840);
   const groundMat = new THREE.MeshBasicMaterial({
     map: turfTex,
     side: THREE.FrontSide,
@@ -523,7 +746,7 @@ function buildStadiumEnvironment(
   groundMesh.visible = !hasFullSpaceBackdrop;
   group.add(groundMesh);
 
-  // 3. Porterías con red reticulada pixel-art + vallas de estadio + focos
+  // 4. Porterías con red completa (fondo + laterales + techo), vallas publicitarias, gradas coloridas y torres de focos
   if (!hasFullSpaceBackdrop) {
     const netCanvas = document.createElement('canvas');
     netCanvas.width = 64;
@@ -531,8 +754,8 @@ function buildStadiumEnvironment(
     const nctx = netCanvas.getContext('2d');
     if (nctx) {
       nctx.clearRect(0, 0, 64, 32);
-      nctx.strokeStyle = 'rgba(226,232,240,0.42)';
-      nctx.lineWidth = 1;
+      nctx.strokeStyle = 'rgba(241,245,249,0.58)';
+      nctx.lineWidth = 1.2;
       for (let x = 0; x <= 64; x += 6) {
         nctx.beginPath();
         nctx.moveTo(x, 0);
@@ -553,7 +776,7 @@ function buildStadiumEnvironment(
     netTex.colorSpace = THREE.SRGBColorSpace;
     textures.push(netTex);
 
-    const postMat = new THREE.MeshBasicMaterial({ color: 0xf1f5f9 });
+    const postMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     const netMat = new THREE.MeshBasicMaterial({
       map: netTex,
       transparent: true,
@@ -562,55 +785,116 @@ function buildStadiumEnvironment(
     });
     const buildGoal = (zPos: number, dir: number): void => {
       const g = new THREE.Group();
-      const postGeo = new THREE.BoxGeometry(2.2, 36, 2.2);
-      const crossGeo = new THREE.BoxGeometry(102, 2.2, 2.2);
+      const postGeo = new THREE.BoxGeometry(2.6, 38, 2.6);
+      const crossGeo = new THREE.BoxGeometry(110, 2.6, 2.6);
       const leftPost = new THREE.Mesh(postGeo, postMat);
-      leftPost.position.set(-50, 18, 0);
+      leftPost.position.set(-54, 19, 0);
       const rightPost = new THREE.Mesh(postGeo, postMat);
-      rightPost.position.set(50, 18, 0);
+      rightPost.position.set(54, 19, 0);
       const crossbar = new THREE.Mesh(crossGeo, postMat);
-      crossbar.position.set(0, 36, 0);
-      const backNet = new THREE.Mesh(new THREE.PlaneGeometry(100, 36), netMat);
-      backNet.position.set(0, 18, dir * 18);
-      g.add(leftPost, rightPost, crossbar, backNet);
+      crossbar.position.set(0, 38, 0);
+      const backNet = new THREE.Mesh(new THREE.PlaneGeometry(108, 38), netMat);
+      backNet.position.set(0, 19, dir * 20);
+      const topNet = new THREE.Mesh(new THREE.PlaneGeometry(108, 20), netMat);
+      topNet.rotation.x = Math.PI / 2;
+      topNet.position.set(0, 38, dir * 10);
+      const sideNetL = new THREE.Mesh(new THREE.PlaneGeometry(20, 38), netMat);
+      sideNetL.rotation.y = Math.PI / 2;
+      sideNetL.position.set(-54, 19, dir * 10);
+      const sideNetR = new THREE.Mesh(new THREE.PlaneGeometry(20, 38), netMat);
+      sideNetR.rotation.y = Math.PI / 2;
+      sideNetR.position.set(54, 19, dir * 10);
+      g.add(leftPost, rightPost, crossbar, backNet, topNet, sideNetL, sideNetR);
       g.position.set(0, -0.15, zPos);
       group.add(g);
     };
-    buildGoal(-325, -1);
-    buildGoal(325, 1);
+    buildGoal(-378, -1);
+    buildGoal(378, 1);
 
-    const boardMat = new THREE.MeshBasicMaterial({ color: 0x0d1b30, side: THREE.FrontSide });
-    const standsBack = new THREE.Mesh(new THREE.BoxGeometry(620, 48, 12), boardMat);
-    standsBack.position.set(0, 22, -410);
-    const standsFront = new THREE.Mesh(new THREE.BoxGeometry(620, 48, 12), boardMat);
-    standsFront.position.set(0, 22, 410);
-    const standsLeft = new THREE.Mesh(new THREE.BoxGeometry(12, 48, 820), boardMat);
-    standsLeft.position.set(-310, 22, 0);
-    const standsRight = new THREE.Mesh(new THREE.BoxGeometry(12, 48, 820), boardMat);
-    standsRight.position.set(310, 22, 0);
-    group.add(standsBack, standsFront, standsLeft, standsRight);
+    // Textura pintada de gradas lejanas + vallas publicitarias suaves (enmarca el horizonte sin invadir primeros planos)
+    const standCanvas = document.createElement('canvas');
+    standCanvas.width = 256;
+    standCanvas.height = 96;
+    const sctx = standCanvas.getContext('2d');
+    if (sctx) {
+      // Techo/borde superior y gradas en tonos estadio suaves
+      sctx.fillStyle = '#2d4769';
+      sctx.fillRect(0, 0, 256, 74);
+      sctx.fillStyle = '#476487';
+      sctx.fillRect(0, 0, 256, 6);
+      const rowColors = ['#60a5fa', '#fcd34d', '#e2e8f0', '#f87171', '#7dd3fc', '#cbd5e1'];
+      for (let row = 0; row < 6; row++) {
+        const ry = 10 + row * 10;
+        sctx.fillStyle = row % 2 === 0 ? '#324d70' : '#28405e';
+        sctx.fillRect(0, ry, 256, 9);
+        for (let x = 3; x < 253; x += 7) {
+          sctx.fillStyle = rowColors[(x + row * 5) % rowColors.length];
+          sctx.globalAlpha = 0.72;
+          sctx.fillRect(x, ry + 3, 3, 3);
+        }
+        sctx.globalAlpha = 1;
+      }
+      // Valla publicitaria inferior limpia estilo torneo Frontier
+      sctx.fillStyle = '#15345c';
+      sctx.fillRect(0, 74, 256, 22);
+      sctx.fillStyle = '#fbbf24';
+      sctx.fillRect(0, 74, 256, 2);
+      for (let b = 0; b < 8; b++) {
+        sctx.fillStyle = b % 2 === 0 ? '#1d4ed8' : '#0369a1';
+        sctx.fillRect(b * 32 + 2, 78, 28, 14);
+        sctx.fillStyle = 'rgba(248, 250, 252, 0.82)';
+        sctx.fillRect(b * 32 + 6, 83, 20, 4);
+      }
+    }
+    const standTex = new THREE.CanvasTexture(standCanvas);
+    standTex.wrapS = THREE.RepeatWrapping;
+    standTex.repeat.set(5, 1);
+    standTex.colorSpace = THREE.SRGBColorSpace;
+    standTex.needsUpdate = true;
+    textures.push(standTex);
 
+    const standMat = new THREE.MeshBasicMaterial({ map: standTex, side: THREE.DoubleSide });
+    const standBack = new THREE.Mesh(new THREE.PlaneGeometry(980, 68), standMat);
+    standBack.position.set(0, 33, -560);
+    const standFront = new THREE.Mesh(new THREE.PlaneGeometry(980, 68), standMat);
+    standFront.rotation.y = Math.PI;
+    standFront.position.set(0, 33, 560);
+    const standLeft = new THREE.Mesh(new THREE.PlaneGeometry(1120, 68), standMat);
+    standLeft.rotation.y = Math.PI / 2;
+    standLeft.position.set(-490, 33, 0);
+    const standRight = new THREE.Mesh(new THREE.PlaneGeometry(1120, 68), standMat);
+    standRight.rotation.y = -Math.PI / 2;
+    standRight.position.set(490, 33, 0);
+    group.add(standBack, standFront, standLeft, standRight);
+
+    // Torres de iluminación en las 4 esquinas exteriores del estadio
+    const towerMat = new THREE.MeshBasicMaterial({ color: 0x64748b });
     const lampMat = new THREE.MeshBasicMaterial({
-      color: 0xe0f2fe,
+      color: 0xfef9c3,
       transparent: true,
-      opacity: 0.65,
+      opacity: 0.9,
       fog: false,
     });
-    const lampGeo = new THREE.BoxGeometry(28, 10, 4);
+    const towerGeo = new THREE.BoxGeometry(5, 225, 5);
+    const lampGeo = new THREE.BoxGeometry(36, 13, 5);
     for (const [lx, lz] of [
-      [-260, -395],
-      [260, -395],
-      [-260, 395],
-      [260, 395],
+      [-455, -525],
+      [455, -525],
+      [-455, 525],
+      [455, 525],
     ]) {
+      const tower = new THREE.Mesh(towerGeo, towerMat);
+      tower.position.set(lx, 112, lz);
       const lamp = new THREE.Mesh(lampGeo, lampMat);
-      lamp.position.set(lx, 175, lz);
+      lamp.position.set(lx, 226, lz);
       lamp.lookAt(0, 0, 0);
-      group.add(lamp);
+      group.add(tower, lamp);
     }
   }
 
-  return { group, groundMesh, textures };
+  const backgroundColor = new THREE.Color(hasFullSpaceBackdrop ? 0x101d42 : 0x2563eb);
+  const fog = new THREE.FogExp2(hasFullSpaceBackdrop ? 0x101d42 : 0x60a5fa, 0.00045);
+  return { group, groundMesh, textures, backgroundColor, fog };
 }
 
 export class Cutscene3DOverlay {
@@ -1088,16 +1372,13 @@ export class Cutscene3DOverlay {
           activeEffectsMeta = [...tracks.effects];
         }
 
-        const hasFullSpaceBackdrop = activeEffectsMeta.some((em) =>
-          Object.keys(em.fxMaterialHints ?? {}).some((mname) =>
-            /space_cylind|space_bg|stop_bg|universe|galaxy|dome/i.test(mname),
-          ),
-        );
+        const hasFullSpaceBackdrop = detectFullSpaceBackdrop(activeEffectsMeta);
 
         let stadiumEnv: StadiumEnvironmentHandle | null = null;
         if (bgMode === 'stadium') {
-          scene.fog = new THREE.FogExp2(0x081326, 0.00135);
-          stadiumEnv = buildStadiumEnvironment(THREE, hasFullSpaceBackdrop);
+          stadiumEnv = buildStadiumEnvironment(THREE, hasFullSpaceBackdrop, elKey);
+          scene.background = stadiumEnv.backgroundColor.clone();
+          scene.fog = stadiumEnv.fog;
           scene.add(stadiumEnv.group);
           for (const t of stadiumEnv.textures) {
             allTexturesToDispose.add(t);
@@ -1431,6 +1712,14 @@ export class Cutscene3DOverlay {
                 vertexColors: Boolean(mesh.geometry?.attributes?.color),
                 fog: false,
               });
+              prepareEffectMaterialForStadium(THREE, basic, mesh, {
+                bgMode,
+                hasFullSpaceBackdrop,
+                elementLabel: elKey,
+              });
+              if (basic.transparent) {
+                hasTranslucent = true;
+              }
               mat.dispose();
               if (Array.isArray(mesh.material)) {
                 mesh.material[mi] = basic;
@@ -1657,10 +1946,6 @@ export class Cutscene3DOverlay {
               camera.up.copy(tmpUp);
               camera.lookAt(lookTarget);
             }
-
-            if (stadiumEnv) {
-              stadiumEnv.groundMesh.visible = !hasFullSpaceBackdrop && camera.position.y >= 1.2;
-            }
           }
 
           // 4. Efectos (BCA0 + BMA0 interpolado + BTA0 interpolado + BTP0 + BB/BBY)
@@ -1683,15 +1968,23 @@ export class Cutscene3DOverlay {
               const mat = fx.materialsByName.get(mname);
               if (!mat) continue;
               const alphaArr = track.alpha;
-              const a = alphaArr
+              const rawA = alphaArr
                 ? lerpNum(
                     alphaArr[Math.min(ef0, alphaArr.length - 1)],
                     alphaArr[Math.min(ef1, alphaArr.length - 1)],
                     eFrac,
                   )
                 : 1;
+              const maxCap = typeof mat.userData?.maxOpacityInStadium === 'number'
+                ? (mat.userData.maxOpacityInStadium as number)
+                : 1;
+              const a = Math.min(rawA, maxCap);
               mat.opacity = a;
               mat.visible = a > 0.01;
+              if (maxCap < 1 && !mat.map) {
+                // Velo negro puro sustituido por tinte atmosférico: conservar el tinte sin volverlo negro BMA
+                continue;
+              }
               if (Array.isArray(track.diffuse) && track.diffuse.length > 0) {
                 if (typeof track.diffuse[0] === 'number') {
                   const d = track.diffuse as readonly number[];
