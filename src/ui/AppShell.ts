@@ -24,7 +24,9 @@ import { defaultHissatsuProgress } from '../core/hissatsuProgress';
 import {
   buildPlayerProfileFromRom,
   computePlayerStatsAtLevel,
+  formatRomPlayerDisplayName,
   getPlayerFaceUrl,
+  normalizeSearchText,
 } from '../data/romDatabase';
 import type {
   PvpPresetId,
@@ -94,6 +96,7 @@ export class AppShell {
   private editingSquadIndex = 0;
   private selectedSlot: { kind: 'starter' | 'bench'; index: number } | null = null;
   private searchQuery = '';
+  private filterTeamId: 'ALL' | number = 'ALL';
   private filterRole: 'ALL' | PlayerRole = 'ALL';
   private filterElement: 'ALL' | Element = 'ALL';
   private squadFeedback = '';
@@ -459,6 +462,8 @@ export class AppShell {
       const elMeta = ELEMENT_META[pl.element];
       const spriteOk = hasSprite(pl.romId);
       const roleLabel = slotRole ?? pl.role;
+      const disp = formatRomPlayerDisplayName(pl);
+      const teamLabel = pl.teamNames?.[0] ?? (pl.schoolName || '');
 
       return `
         <button
@@ -467,12 +472,14 @@ export class AppShell {
           data-edit-kind="${kind}"
           data-edit-idx="${index}"
         >
-          ${renderFaceImg(pl.assets.faceId, pl.shortName, 48)}
+          ${renderFaceImg(pl.assets.faceId, disp.primary, 48)}
           <div class="squad-slot-info">
             <div class="squad-slot-top">
               <span class="bench-role-pill">${roleLabel}</span>
-              <span class="squad-slot-name">${escapeHtml(pl.name)}</span>
+              <span class="squad-slot-name">${escapeHtml(disp.primary)}</span>
+              ${disp.subtitle ? `<span class="squad-slot-fullname">(${escapeHtml(disp.subtitle)})</span>` : ''}
               <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+              ${teamLabel ? `<span class="squad-team-pill">${escapeHtml(teamLabel)}</span>` : ''}
             </div>
             <div class="squad-slot-sub">
               Cap ${pl.statCap} · Lib. ${pl.freedom} · ${
@@ -486,21 +493,69 @@ export class AppShell {
       `;
     };
 
-    // Filtrar los 1 739 jugadores de players.json
-    const q = this.searchQuery.trim().toLowerCase();
-    const filtered = db.players.filter((p) => {
+    // Filtrar los 1 739 jugadores de players.json (motes, nombres, alias y equipos)
+    const qNorm = normalizeSearchText(this.searchQuery);
+    const matchesSearch = (p: RomPlayer): number => {
+      if (!qNorm) return 1;
+      const normShort = normalizeSearchText(p.shortName);
+      const normName = normalizeSearchText(p.name);
+      const normAliases = (p.aliases ?? []).map(normalizeSearchText);
+      const normTeams = (p.teamNames ?? []).map(normalizeSearchText);
+
+      if (normShort === qNorm || normName === qNorm || normAliases.includes(qNorm)) {
+        return 4; // Coincidencia exacta
+      }
+      if (
+        normShort.startsWith(qNorm) ||
+        normName.startsWith(qNorm) ||
+        normAliases.some((a) => a.startsWith(qNorm))
+      ) {
+        return 3; // Empieza por el término
+      }
+      if (
+        normShort.includes(qNorm) ||
+        normName.includes(qNorm) ||
+        normAliases.some((a) => a.includes(qNorm))
+      ) {
+        return 2; // Contiene en nombre/mote/alias
+      }
+      if (normTeams.some((t) => t.includes(qNorm))) {
+        return 1; // Coincide por nombre de equipo
+      }
+      return 0;
+    };
+
+    const scored: Array<{ player: RomPlayer; score: number }> = [];
+    for (const p of db.players) {
       if (this.filterRole !== 'ALL' && p.role !== this.filterRole) {
-        return false;
+        continue;
       }
       if (this.filterElement !== 'ALL' && p.element !== this.filterElement) {
-        return false;
+        continue;
       }
-      if (q && !p.name.toLowerCase().includes(q) && !p.shortName.toLowerCase().includes(q)) {
-        return false;
+      if (this.filterTeamId !== 'ALL') {
+        const tids = p.teamIds ?? [];
+        if (!tids.includes(this.filterTeamId)) {
+          continue;
+        }
       }
-      return true;
-    });
-    const visiblePlayers = filtered.slice(0, 48);
+      const sc = matchesSearch(p);
+      if (sc <= 0) {
+        continue;
+      }
+      scored.push({ player: p, score: sc });
+    }
+    if (qNorm) {
+      scored.sort((a, b) => b.score - a.score || a.player.romId - b.player.romId);
+    }
+    const filtered = scored.map((item) => item.player);
+    const visiblePlayers = filtered.slice(0, 60);
+
+    const historiaTeams = db.teams.filter((t) => t.group === 'historia');
+    const aliusTeams = db.teams.filter((t) => t.group === 'alius');
+    const otrosTeams = db.teams.filter((t) => t.group === 'otros');
+    const renderTeamOption = (t: { id: number; name: string; playerCount: number }): string =>
+      `<option value="${t.id}" ${this.filterTeamId === t.id ? 'selected' : ''}>${escapeHtml(t.name)} (${t.playerCount})</option>`;
 
     const missingSpriteIds = [...squad.starterRomIds, ...squad.benchRomIds].filter(
       (id) => !hasSprite(id),
@@ -580,22 +635,40 @@ export class AppShell {
                   : ' · Selecciona primero un hueco a la izquierda'
               }
             </div>
-            <div class="picker-filters">
+            <div class="picker-filters picker-filters--squad">
               <input
                 type="search"
                 class="menu-input"
                 data-role="player-search-input"
-                placeholder="Buscar jugador por nombre..."
+                placeholder="Buscar nombre o mote (Torch, Gazelle, Xene...)"
                 value="${escapeHtml(this.searchQuery)}"
               />
-              <select class="menu-select" data-role="player-role-filter">
+              <select class="menu-select" data-role="player-team-filter" aria-label="Filtrar por equipo">
+                <option value="ALL" ${this.filterTeamId === 'ALL' ? 'selected' : ''}>Todos los equipos (${db.players.length})</option>
+                ${
+                  historiaTeams.length > 0
+                    ? `<optgroup label="Historia y Colegios">${historiaTeams.map(renderTeamOption).join('')}</optgroup>`
+                    : ''
+                }
+                ${
+                  aliusTeams.length > 0
+                    ? `<optgroup label="Academia Alius">${aliusTeams.map(renderTeamOption).join('')}</optgroup>`
+                    : ''
+                }
+                ${
+                  otrosTeams.length > 0
+                    ? `<optgroup label="Otros / Fichajes">${otrosTeams.map(renderTeamOption).join('')}</optgroup>`
+                    : ''
+                }
+              </select>
+              <select class="menu-select" data-role="player-role-filter" aria-label="Filtrar por posición">
                 <option value="ALL" ${this.filterRole === 'ALL' ? 'selected' : ''}>Todas pos.</option>
                 <option value="POR" ${this.filterRole === 'POR' ? 'selected' : ''}>POR</option>
                 <option value="DEF" ${this.filterRole === 'DEF' ? 'selected' : ''}>DEF</option>
                 <option value="MC" ${this.filterRole === 'MC' ? 'selected' : ''}>MC</option>
                 <option value="DEL" ${this.filterRole === 'DEL' ? 'selected' : ''}>DEL</option>
               </select>
-              <select class="menu-select" data-role="player-elem-filter">
+              <select class="menu-select" data-role="player-elem-filter" aria-label="Filtrar por elemento">
                 <option value="ALL" ${this.filterElement === 'ALL' ? 'selected' : ''}>Todos elem.</option>
                 <option value="AIRE" ${this.filterElement === 'AIRE' ? 'selected' : ''}>Aire</option>
                 <option value="MONTANA" ${this.filterElement === 'MONTANA' ? 'selected' : ''}>Montaña</option>
@@ -608,6 +681,8 @@ export class AppShell {
               ${visiblePlayers
                 .map((p) => {
                   const elMeta = ELEMENT_META[p.element];
+                  const disp = formatRomPlayerDisplayName(p);
+                  const teamText = (p.teamNames ?? []).filter(Boolean).join(' · ') || p.schoolName;
                   const inSquad =
                     squad.starterRomIds.includes(p.romId) || squad.benchRomIds.includes(p.romId);
                   return `
@@ -617,12 +692,14 @@ export class AppShell {
                       data-pick-rom-id="${p.romId}"
                       ${!this.selectedSlot || inSquad ? 'disabled' : ''}
                     >
-                      ${renderFaceImg(p.assets.faceId, p.shortName, 48)}
+                      ${renderFaceImg(p.assets.faceId, disp.primary, 48)}
                       <div class="picker-player-info">
                         <div class="squad-slot-top">
                           <span class="bench-role-pill">${p.role}</span>
-                          <span class="squad-slot-name">${escapeHtml(p.name)}</span>
+                          <span class="squad-slot-name">${escapeHtml(disp.primary)}</span>
+                          ${disp.subtitle ? `<span class="squad-slot-fullname">(${escapeHtml(disp.subtitle)})</span>` : ''}
                           <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+                          ${teamText ? `<span class="squad-team-pill">${escapeHtml(teamText)}</span>` : ''}
                         </div>
                         <div class="squad-slot-sub">
                           Tir ${p.statsMax.tiro} · Fís ${p.statsMax.fisico} · Def ${p.statsMax.defensa} · Rap ${p.statsMax.rapidez} · Cap ${p.statCap}
@@ -1272,6 +1349,14 @@ export class AppShell {
     });
 
     this.root
+      .querySelector<HTMLSelectElement>('[data-role="player-team-filter"]')
+      ?.addEventListener('change', (ev) => {
+        const raw = (ev.target as HTMLSelectElement).value;
+        this.filterTeamId = raw === 'ALL' ? 'ALL' : Number(raw);
+        this.render();
+      });
+
+    this.root
       .querySelector<HTMLSelectElement>('[data-role="player-role-filter"]')
       ?.addEventListener('change', (ev) => {
         this.filterRole = (ev.target as HTMLSelectElement).value as 'ALL' | PlayerRole;
@@ -1298,8 +1383,14 @@ export class AppShell {
         if (!res.ok) {
           this.squadFeedback = res.error ?? 'No se pudo asignar el jugador.';
         } else {
-          const pickedName = this.db?.playersByRomId.get(romId)?.name ?? `#${romId}`;
-          this.squadFeedback = `✅ ${pickedName} añadido a la plantilla.`;
+          const picked = this.db?.playersByRomId.get(romId);
+          const pickedDisp = picked ? formatRomPlayerDisplayName(picked) : null;
+          const pickedLabel = pickedDisp
+            ? pickedDisp.subtitle
+              ? `${pickedDisp.primary} (${pickedDisp.subtitle})`
+              : pickedDisp.primary
+            : `#${romId}`;
+          this.squadFeedback = `✅ ${pickedLabel} añadido a la plantilla.`;
           this.selectedSlot = null;
         }
         this.render();

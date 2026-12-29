@@ -98,6 +98,13 @@ export interface RomPlayerAssets {
   readonly bodySize: number;
 }
 
+export interface RomTeam {
+  readonly id: number;
+  readonly name: string;
+  readonly group: 'historia' | 'alius' | 'otros';
+  readonly playerCount: number;
+}
+
 export interface RomPlayer {
   readonly romId: number;
   readonly unitNo: number;
@@ -110,6 +117,9 @@ export interface RomPlayer {
   readonly gender: 'M' | 'F';
   readonly schoolId: number;
   readonly schoolName: string;
+  readonly teamIds?: readonly number[];
+  readonly teamNames?: readonly string[];
+  readonly aliases?: readonly string[];
   readonly statsMin: RomStatsBlock;
   readonly statsMax: RomStatsBlock;
   readonly statsGrowth: RomStatsBlock;
@@ -123,6 +133,7 @@ export interface RomPlayersFile {
   readonly meta: Record<string, unknown>;
   readonly growthCurves: readonly (readonly number[])[];
   readonly expTable: readonly number[];
+  readonly teams?: readonly RomTeam[];
   readonly players: readonly RomPlayer[];
 }
 
@@ -152,6 +163,7 @@ export interface RomFormationsFile {
 
 export interface RomDatabase {
   readonly players: readonly RomPlayer[];
+  readonly teams: readonly RomTeam[];
   readonly hissatsu: readonly RomHissatsu[];
   readonly skills: readonly RomHissatsu[];
   readonly formations: readonly RomFormation[];
@@ -160,6 +172,7 @@ export interface RomDatabase {
   readonly evolutionCurves: Readonly<Record<string, RomEvolutionCurve>>;
   readonly playersByRomId: ReadonlyMap<number, RomPlayer>;
   readonly playersById: ReadonlyMap<string, RomPlayer>;
+  readonly teamsById: ReadonlyMap<number, RomTeam>;
   readonly hissatsuByRomId: ReadonlyMap<number, RomHissatsu>;
   readonly hissatsuById: ReadonlyMap<string, RomHissatsu>;
   readonly formationsByRomId: ReadonlyMap<number, RomFormation>;
@@ -283,6 +296,38 @@ const HISSATSU_PLAYABLE_TYPES = new Set<string>(['REGATE', 'BLOQUEO', 'TIRO', 'P
 let cachedDbPromise: Promise<RomDatabase | null> | null = null;
 let cachedSpriteManifestPromise: Promise<RomSpriteManifest | null> | null = null;
 
+export function normalizeSearchText(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
+ * Devuelve el nombre más reconocible en español:
+ * - Si `shortName` es un mote distinto al nombre completo (ej. Torch / Claude Beacons,
+ *   Gazelle / Bryce Whitingale, Aphrodite / Byron Love, Tori / Victoria Vanguard),
+ *   muestra primero el mote y deja el nombre completo como subtítulo.
+ * - Si `shortName` forma parte de `name` (ej. Mark / Mark Evans), muestra `name` directo.
+ */
+export function formatRomPlayerDisplayName(player: RomPlayer): {
+  primary: string;
+  subtitle: string | null;
+} {
+  const shortClean = player.shortName.trim();
+  const fullClean = player.name.trim();
+  if (!shortClean || shortClean === '???') {
+    return { primary: fullClean, subtitle: null };
+  }
+  const normShort = normalizeSearchText(shortClean);
+  const normFull = normalizeSearchText(fullClean);
+  if (normShort && !normFull.includes(normShort)) {
+    return { primary: shortClean, subtitle: fullClean };
+  }
+  return { primary: fullClean, subtitle: null };
+}
+
 export function getPlayerFaceUrl(faceId: number): string {
   return `/assets/ie2/faces/face_${faceId}.png`;
 }
@@ -353,8 +398,15 @@ export async function loadRomDatabase(): Promise<RomDatabase | null> {
         formationsByRomId.set(f.romId, f);
       }
 
+      const teams: RomTeam[] = playersFile.teams ? [...playersFile.teams] : [];
+      const teamsById = new Map<number, RomTeam>();
+      for (const t of teams) {
+        teamsById.set(t.id, t);
+      }
+
       return {
         players: playersFile.players,
+        teams,
         hissatsu: hissatsuFile.hissatsu,
         skills: hissatsuFile.skills,
         formations: formationsFile.formations,
@@ -363,6 +415,7 @@ export async function loadRomDatabase(): Promise<RomDatabase | null> {
         evolutionCurves: hissatsuFile.evolutionCurves,
         playersByRomId,
         playersById,
+        teamsById,
         hissatsuByRomId,
         hissatsuById,
         formationsByRomId,

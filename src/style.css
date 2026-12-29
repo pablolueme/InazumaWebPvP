@@ -1745,6 +1745,23 @@ body {
   font-weight: 800;
 }
 
+.squad-slot-fullname {
+  font-size: 11px;
+  font-weight: 600;
+  color: #93c5fd;
+}
+
+.squad-team-pill {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
 .squad-slot-sub {
   font-size: 11px;
   color: #94a3b8;
@@ -1764,6 +1781,16 @@ body {
   display: grid;
   grid-template-columns: 1.5fr 1fr 1fr;
   gap: 6px;
+}
+
+.picker-filters--squad {
+  grid-template-columns: minmax(150px, 1.5fr) minmax(145px, 1.25fr) minmax(88px, 0.75fr) minmax(94px, 0.8fr);
+}
+
+@media (max-width: 1100px) {
+  .picker-filters--squad {
+    grid-template-columns: 1fr 1fr;
+  }
 }
 
 .detail-player-head {

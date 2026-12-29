@@ -234,17 +234,175 @@ def extract_hissatsu(rom_dir: Path) -> Tuple[Dict[str, Any], Dict[int, Dict[str,
 
 
 def _load_schools(rom_dir: Path) -> Dict[int, str]:
-    """Lee nombres de escuelas/orígenes de logic/sp/schinfo.dat (bloques de 32 B)."""
+    """Lee nombres de escuelas/equipos de logic/sp/schinfo.dat (bloques de 48 B)."""
     path = rom_dir / "logic" / "sp" / "schinfo.dat"
     if not path.exists():
         return {}
     data = path.read_bytes()
     schools: Dict[int, str] = {}
-    for i in range(len(data) // 32):
-        text, is_sys = decode_ie2_text(data[i * 32 : (i + 1) * 32])
+    stride = 48
+    for i in range(len(data) // stride):
+        text, is_sys = decode_ie2_text(data[i * stride : (i + 1) * stride])
         if text and not is_sys:
             schools[i] = text
     return schools
+
+
+ALIUS_TEAM_IDS = {31, 32, 33, 34, 41, 47, 48, 49}
+# Jugadores canónicos del Instituto Raimon (el resto de schoolId==1 son fichajes/ojeadores)
+RAIMON_CANONICAL_ROM_IDS = {
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    1024, 1025, 1030, 1031,
+    1619, 1620, 1621,
+    2063,
+}
+SCOUTS_TEAM_ID = 999
+SCOUTS_TEAM_NAME = "Fichajes / Libres"
+
+# Alias populares en español (anime/comunidad ES) cuando el juego usa otro apodo/nombre
+SPANISH_SEARCH_ALIASES: Dict[str, List[str]] = {
+    "aphrodite": ["Aphrodi", "Byron Love"],
+    "byron love": ["Aphrodi", "Aphrodite"],
+    "torch": ["Burn", "Nagumo", "Claude Beacons"],
+    "gazelle": ["Suzuno", "Bryce Whitingale"],
+    "xene": ["Gran", "Xavier", "Xavier Foster", "Hiroto"],
+    "janus": ["Reize", "Jordan", "Jordan Greenway"],
+    "dvalin": ["Desarm", "Dave", "Dave Quagmire"],
+    "bellatrix": ["Ulvida", "Isabelle", "Isabelle Trick"],
+    "scott banyan": ["Scotty"],
+    "shawn froste": ["Fubuki", "Shawn"],
+    "axel blaze": ["Gouenji"],
+    "mark evans": ["Endou"],
+    "jude sharp": ["Kidou"],
+    "darren lachance": ["Tachimukai", "Darren"],
+    "victoria vanguard": ["Tori"],
+    "hurley kane": ["Tsunami", "Hurley"],
+    "sue hartland": ["Rika", "Sue"],
+    "seymour hillman": ["Hibiki", "Hillman", "Hitman"],
+    "erik eagle": ["Ichinose", "Erik"],
+    "bobby shearer": ["Domon", "Bobby"],
+    "nathan swift": ["Kazemaru", "Nathan"],
+    "jack wallside": ["Kabeyama", "Jack"],
+    "kevin dragonfly": ["Someoka", "Kevin"],
+    "david samford": ["Sakuma", "Samford"],
+    "joseph king": ["Genda", "King"],
+    "canon evans": ["Kanon", "Canon"],
+    "hidetoshi nakata": ["Nakata"],
+}
+
+
+def _extract_canonical_teams(
+    rom_dir: Path,
+    schools: Dict[int, str],
+    players: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Extrae todos los equipos reales de IE2 combinando schinfo.dat + team.pkb."""
+    by_unitno: Dict[int, Dict[str, Any]] = {p["unitNo"]: p for p in players}
+    team_names: Dict[int, str] = {}
+    team_members: Dict[int, set[int]] = {}
+
+    # 1. Sembrar desde schinfo.dat (33 escuelas/equipos oficiales)
+    for sid, sname in schools.items():
+        if sid <= 0:
+            continue
+        team_names[sid] = sname
+        team_members.setdefault(sid, set())
+
+    # 2. Leer team.pkb para nombres completos y plantillas exactas (equipos canónicos id 1..50)
+    pkb_path = rom_dir / "logic" / "sp" / "team.pkb"
+    pkh_path = rom_dir / "logic" / "sp" / "team.pkh"
+    if pkb_path.exists() and pkh_path.exists():
+        arc = PkbArchive(pkh_path, pkb_path)
+        for idx in range(len(arc)):
+            eid = arc.entries[idx].entry_id
+            if not (1 <= eid <= 50):
+                continue
+            raw = arc.read_entry(idx)
+            if len(raw) < 192:
+                continue
+            tname, is_sys = decode_ie2_text(raw[0:32])
+            if not tname or is_sys or tname == "???":
+                continue
+            # Preferir el nombre más descriptivo (p. ej. "Veteranos Inazuma" o "Royal Academy Redux")
+            if eid not in team_names or len(tname) > len(team_names[eid]):
+                if eid == 38 and eid in team_names:
+                    pass  # Mantener "Royal Academy Redux" completo en lugar de "Royal Academy Rdx."
+                else:
+                    team_names[eid] = tname
+            team_members.setdefault(eid, set())
+            for slot in range(16):
+                u0 = struct.unpack_from("<H", raw, 64 + slot * 8)[0]
+                if u0 and u0 in by_unitno:
+                    team_members[eid].add(by_unitno[u0]["romId"])
+
+    # 3. Asegurar miembros canónicos de Raimon y asociar jugadores por schoolId
+    team_members.setdefault(1, set()).update(
+        p["romId"] for p in players if p["romId"] in RAIMON_CANONICAL_ROM_IDS
+    )
+    for p in players:
+        sid = p["schoolId"]
+        if sid > 1 and sid in team_names:
+            team_members.setdefault(sid, set()).add(p["romId"])
+
+    # 4. Asignar teamIds/teamNames a cada jugador; quienes no estén en ningún equipo canónico van a Fichajes / Libres
+    player_to_teams: Dict[int, List[int]] = {}
+    for tid, members in team_members.items():
+        for rid in members:
+            player_to_teams.setdefault(rid, []).append(tid)
+
+    scouts_members: set[int] = set()
+    for p in players:
+        tids = sorted(player_to_teams.get(p["romId"], []))
+        if not tids:
+            tids = [SCOUTS_TEAM_ID]
+            scouts_members.add(p["romId"])
+        p["teamIds"] = tids
+        p["teamNames"] = [
+            SCOUTS_TEAM_NAME if tid == SCOUTS_TEAM_ID else team_names.get(tid, "")
+            for tid in tids
+        ]
+        # Añadir alias de búsqueda en español si aplican
+        aliases: List[str] = []
+        for key in (p["name"].lower(), p["shortName"].lower()):
+            for alias in SPANISH_SEARCH_ALIASES.get(key, []):
+                if alias not in aliases and alias.lower() not in (p["name"].lower(), p["shortName"].lower()):
+                    aliases.append(alias)
+        p["aliases"] = aliases
+
+    teams_list: List[Dict[str, Any]] = []
+    for tid, members in sorted(team_members.items()):
+        if not members:
+            continue
+        group = "alius" if tid in ALIUS_TEAM_IDS else "historia"
+        teams_list.append(
+            {
+                "id": tid,
+                "name": team_names[tid],
+                "group": group,
+                "playerCount": len(members),
+            }
+        )
+
+    # Ordenar alfabéticamente dentro de cada grupo (manteniendo Raimon primero en historia)
+    teams_list.sort(
+        key=lambda t: (
+            0 if t["group"] == "historia" else 1,
+            0 if t["id"] == 1 else 1,
+            t["name"].lower(),
+        )
+    )
+
+    if scouts_members:
+        teams_list.append(
+            {
+                "id": SCOUTS_TEAM_ID,
+                "name": SCOUTS_TEAM_NAME,
+                "group": "otros",
+                "playerCount": len(scouts_members),
+            }
+        )
+
+    return teams_list
 
 
 def _load_growth_curves(rom_dir: Path) -> List[List[int]]:
@@ -400,16 +558,20 @@ def extract_players(
         players.append(player_obj)
         by_rom_id[rom_id] = player_obj
 
+    teams = _extract_canonical_teams(rom_dir, schools, players)
+
     payload = {
         "meta": {
-            "source": "logic/sp/unitbase.dat + unitbase.STR + unitstat.dat + unitno.dat + uschool.dat",
+            "source": "logic/sp/unitbase.dat + unitbase.STR + unitstat.dat + unitno.dat + uschool.dat + schinfo.dat + team.pkb",
             "totalSlotsInRom": total_slots,
             "playablePlayersCount": len(players),
+            "teamsCount": len(teams),
             "statOrder": ["tiro", "fisico", "defensa", "control", "rapidez", "valor", "aguante"],
             "levelStatFormula": "min + floor((max - min) * growthCurves[growthType][level - 1] / 100)",
         },
         "growthCurves": growth_curves,
         "expTable": exp_table,
+        "teams": teams,
         "players": players,
     }
     return payload, by_rom_id
