@@ -340,6 +340,105 @@ def normalize_character_bone_names(nodes: List[eft.NodeRest]) -> List[eft.NodeRe
     return out
 
 
+def retarget_primitives_to_skeleton(
+    source_model: eft.ParsedModel,
+    target_nodes: List[eft.NodeRest],
+) -> List[eft.MeshPrimitive]:
+    """Retargeta los vértices/normales de un modelo `psh` desde su propio esqueleto al esqueleto destino `target_nodes`.
+
+    Si `source_model.nodes[j].world_mtx == target_nodes[j].world_mtx` la transformación es identidad;
+    si difiere (p. ej. cabezas con hueso `head` desplazado o rotado 90° como `faceId=2201`),
+    suelda la geometría con precisión al pivote real de cada hueso destino sin deformaciones ni desprendimientos.
+    """
+    src_nodes = source_model.nodes
+    num_src = len(src_nodes)
+    num_tgt = len(target_nodes)
+    # Precalcular M_bone[j] = inv(src_world[j]) @ tgt_world[j] (convención fila DS)
+    bone_xforms: List[np.ndarray] = []
+    any_diff = False
+    for j in range(min(num_src, num_tgt)):
+        sw = src_nodes[j].world_mtx
+        tw = target_nodes[j].world_mtx
+        if np.allclose(sw, tw, atol=1e-4):
+            bone_xforms.append(np.eye(4, dtype=np.float64))
+        else:
+            any_diff = True
+            try:
+                inv_sw = np.linalg.inv(sw)
+            except np.linalg.LinAlgError:
+                inv_sw = np.eye(4, dtype=np.float64)
+            bone_xforms.append(inv_sw @ tw)
+
+    if not any_diff:
+        return list(source_model.primitives)
+
+    out: List[eft.MeshPrimitive] = []
+    for prim in source_model.primitives:
+        new_p = eft.MeshPrimitive(
+            material_name=prim.material_name,
+            tex_name=prim.tex_name,
+            material=prim.material,
+            uvs=list(prim.uvs),
+            colors=list(prim.colors),
+            joints=list(prim.joints),
+            weights=list(prim.weights),
+            indices=list(prim.indices),
+        )
+        for pos, nrm, j4, w4 in zip(prim.positions, prim.normals, prim.joints, prim.weights):
+            m_blend = np.zeros((4, 4), dtype=np.float64)
+            w_sum = 0.0
+            for ji, wi in zip(j4, w4):
+                if wi > 1e-6:
+                    xf = bone_xforms[ji] if ji < len(bone_xforms) else np.eye(4, dtype=np.float64)
+                    m_blend += wi * xf
+                    w_sum += wi
+            if w_sum <= 1e-6:
+                m_blend = np.eye(4, dtype=np.float64)
+            elif abs(w_sum - 1.0) > 1e-5:
+                m_blend /= w_sum
+
+            p4 = np.array([pos[0], pos[1], pos[2], 1.0], dtype=np.float64) @ m_blend
+            n3 = np.array([nrm[0], nrm[1], nrm[2]], dtype=np.float64) @ m_blend[:3, :3]
+            nlen = float(np.linalg.norm(n3))
+            if nlen > 1e-6:
+                n3 /= nlen
+            else:
+                n3 = np.array([0.0, 1.0, 0.0], dtype=np.float64)
+            new_p.positions.append((float(p4[0]), float(p4[1]), float(p4[2])))
+            new_p.normals.append((float(n3[0]), float(n3[1]), float(n3[2])))
+        out.append(new_p)
+    return out
+
+
+def classify_body_type_from_head(head_model: eft.ParsedModel) -> int:
+    """Clasifica una cabeza `psh` en su tipo de cuerpo canónico IE2:
+      0 = std   (`psb[0]`,   waist_y=12.476, head_y=19.386)
+      1 = big   (`psb[100]`, waist_y=10.677, head_y=19.874) -> Hillman, Jack, adultos/corpulentos
+      2 = small (`psb[200]`, waist_y= 8.702, head_y=14.661) -> Tod, Timmy, bajitos
+    """
+    if len(head_model.nodes) <= 10:
+        return 0
+    wy = float(head_model.nodes[2].world_mtx[3, 1])
+    hy = float(head_model.nodes[10].world_mtx[3, 1])
+    # Distancia euclídea en (waist_y, head_y) a los 3 cuerpos reales de psb.pkb
+    refs = (
+        (0, 12.476, 19.386),
+        (1, 10.677, 19.874),
+        (2, 8.702, 14.661),
+    )
+    best_type = 0
+    best_dist = float("inf")
+    for btype, rwy, rhy in refs:
+        d = math.hypot(wy - rwy, hy - rhy)
+        if d < best_dist:
+            best_dist = d
+            best_type = btype
+    # Outlier extremo (p. ej. faceId=2201 con waist_y=16.833): asignar al estándar y retargetar exactamente
+    if best_dist > 3.5:
+        return 0
+    return best_type
+
+
 def build_static_character_glb(
     out_path: Path,
     skeleton_nodes: List[eft.NodeRest],
@@ -529,13 +628,14 @@ def export_player_models(
         body_model = body_by_kit[ptb_id]
         head_model = _parse_bmd0_bytes(maybe_decompress_lz10(raw_head))
         face_model = _parse_bmd0_bytes(maybe_decompress_lz10(raw_face))
+        retargeted_head = retarget_primitives_to_skeleton(head_model, base_nodes)
         attached_face = eft.attach_single_node_model_to_bone(face_model, head_bone_idx, head_bone_world)
 
         prims: List[Tuple[eft.MeshPrimitive, Optional[Image.Image], str]] = []
         for pr in body_model.primitives:
             tobj = body_model.textures.get(pr.tex_name) if pr.tex_name else None
             prims.append((pr, tobj.image if tobj else None, f"body_{pr.material_name}"))
-        for pr in head_model.primitives:
+        for pr in retargeted_head:
             tobj = head_model.textures.get(pr.tex_name) if pr.tex_name else None
             prims.append((pr, tobj.image if tobj else None, f"head_{pr.material_name}"))
         for pr in attached_face:

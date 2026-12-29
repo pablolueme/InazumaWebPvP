@@ -53,10 +53,91 @@ interface CutsceneManifestJson {
   readonly models3d?: readonly string[];
 }
 
+type BodyTypeName = 'std' | 'big' | 'small';
+
 interface Players3DIndexJson {
   readonly bodies: Readonly<Record<string, string>>;
-  /** romId -> [faceId, isGk(0|1)] */
-  readonly players: Readonly<Record<string, readonly [number, number]>>;
+  readonly skeletonRestPos?: Readonly<
+    Record<BodyTypeName, Readonly<Record<string, readonly [number, number, number]>>>
+  >;
+  /** romId -> [faceId, isGk(0|1), bodyType?(0=std|1=big|2=small)] */
+  readonly players: Readonly<Record<string, readonly [number, number] | readonly [number, number, number]>>;
+}
+
+const BODY_TYPE_NAMES: readonly BodyTypeName[] = ['std', 'big', 'small'];
+
+/**
+ * Adapta un AnimationClip exportado sobre el esqueleto estándar `psb[0]` (`std`)
+ * para reproducirse fielmente sobre los esqueletos `big` (`psb[100]`: Hillman, Jack...)
+ * y `small` (`psb[200]`: Tod, Timmy...):
+ *  - Mantiene intactas TODAS las rotaciones y escalas.
+ *  - Mantiene `root` y `char_root` en coordenadas mundo.
+ *  - Adapta la altura `waist.y` proporcionalmente al agacharse y por desplazamiento al saltar.
+ *  - Desplaza las pistas `.position` de huesos rígidos (`chest`, `arm*`, `head`, `hair*`, `mant*`, `leg*`)
+ *    por `(targetRestPos - stdRestPos)` para preservar exactamente las proporciones nativas del cuerpo.
+ */
+function retargetClipForBodyType(
+  THREE: typeof ThreeNamespace,
+  sourceClip: ThreeNamespace.AnimationClip,
+  bodyType: BodyTypeName,
+  skeletonRestPos?: Players3DIndexJson['skeletonRestPos'],
+): ThreeNamespace.AnimationClip {
+  if (bodyType === 'std' || !skeletonRestPos) {
+    return sourceClip;
+  }
+  const stdRest = skeletonRestPos.std;
+  const tgtRest = skeletonRestPos[bodyType];
+  if (!stdRest || !tgtRest) {
+    return sourceClip;
+  }
+
+  const stdWaistY = stdRest.waist?.[1] ?? 12.476;
+  const tgtWaistY = tgtRest.waist?.[1] ?? stdWaistY;
+  const waistRatio = stdWaistY > 1e-4 ? tgtWaistY / stdWaistY : 1;
+
+  const adaptedTracks = sourceClip.tracks.map((track) => {
+    if (!track.name.endsWith('.position')) {
+      return track;
+    }
+    const boneName = track.name.slice(0, -'.position'.length);
+    if (boneName === 'root' || boneName === 'char_root') {
+      return track;
+    }
+
+    const stdPos = stdRest[boneName];
+    const tgtPos = tgtRest[boneName];
+    if (!stdPos || !tgtPos) {
+      return track;
+    }
+
+    const cloned = track.clone();
+    const vals = cloned.values;
+
+    if (boneName === 'waist') {
+      const dyOffset = tgtWaistY - stdWaistY;
+      for (let i = 0; i + 2 < vals.length; i += 3) {
+        const origY = vals[i + 1];
+        // Al agacharse (< stdWaistY) escala con las piernas; en salto (>= stdWaistY) conserva altura de cámara/balón
+        vals[i + 1] = origY < stdWaistY ? origY * waistRatio : origY + dyOffset;
+      }
+      return cloned;
+    }
+
+    const dx = tgtPos[0] - stdPos[0];
+    const dy = tgtPos[1] - stdPos[1];
+    const dz = tgtPos[2] - stdPos[2];
+    if (Math.abs(dx) < 1e-5 && Math.abs(dy) < 1e-5 && Math.abs(dz) < 1e-5) {
+      return track;
+    }
+    for (let i = 0; i + 2 < vals.length; i += 3) {
+      vals[i] += dx;
+      vals[i + 1] += dy;
+      vals[i + 2] += dz;
+    }
+    return cloned;
+  });
+
+  return new THREE.AnimationClip(`${sourceClip.name}_${bodyType}`, sourceClip.duration, adaptedTracks);
 }
 
 interface ActorSlotSpec {
@@ -622,7 +703,7 @@ export class Cutscene3DOverlay {
   }
 
   /**
-   * Resuelve los módulos 3D reales del jugador (`body` + `head_<faceId>`),
+   * Resuelve los módulos 3D reales del jugador (`body` en su talla `std`/`big`/`small` + `head_<faceId>`),
    * SIN fallback silencioso a Axel Blaze.
    */
   private resolveModularActorParts(
@@ -630,14 +711,18 @@ export class Cutscene3DOverlay {
     kit: 'home' | 'away' = 'home',
     overrideFaceId?: number,
     overrideIsGk?: boolean,
-  ): { bodyUrl: string; headUrl: string | null; faceId: number | null; isGk: boolean } {
+  ): { bodyUrl: string; headUrl: string | null; faceId: number | null; isGk: boolean; bodyType: BodyTypeName } {
     const idx = this.playersIndexCache;
     const entry = romId !== undefined ? idx?.players[String(romId)] : undefined;
 
     const faceId = overrideFaceId ?? entry?.[0] ?? null;
     const isGk = overrideIsGk ?? Boolean(entry?.[1]);
-    const bodyKey = `${kit}_${isGk ? 'gk' : 'field'}`;
-    const bodyRel = idx?.bodies?.[bodyKey] ?? `bodies/body_${bodyKey}.glb`;
+    const bodyTypeIdx = entry && entry.length >= 3 ? (entry[2] ?? 0) : 0;
+    const bodyType: BodyTypeName = BODY_TYPE_NAMES[bodyTypeIdx] ?? 'std';
+    const roleSuffix = isGk ? 'gk' : 'field';
+    const sizedBodyKey = `${bodyType}_${kit}_${roleSuffix}`;
+    const legacyBodyKey = `${kit}_${roleSuffix}`;
+    const bodyRel = idx?.bodies?.[sizedBodyKey] ?? idx?.bodies?.[legacyBodyKey] ?? `bodies/body_${legacyBodyKey}.glb`;
     const bodyUrl = `${MODELS3D_BASE_URL}/${bodyRel}`;
     const headUrl = faceId !== null ? `${MODELS3D_BASE_URL}/heads/head_${faceId}.glb` : null;
 
@@ -645,7 +730,7 @@ export class Cutscene3DOverlay {
       console.warn(`[Cutscene3DOverlay] Sin módulo 3D de cabeza para romId=${romId}`);
     }
 
-    return { bodyUrl, headUrl, faceId, isGk };
+    return { bodyUrl, headUrl, faceId, isGk, bodyType };
   }
 
   private async loadTracks(animBaseId: number): Promise<CutsceneTracksJson | null> {
@@ -1043,6 +1128,7 @@ export class Cutscene3DOverlay {
           readonly spec: ActorSlotSpec;
           readonly bodyUrl: string;
           readonly headUrl: string | null;
+          readonly bodyType: BodyTypeName;
         }[] = [];
 
         for (const spec of actorsSpec) {
@@ -1059,6 +1145,7 @@ export class Cutscene3DOverlay {
               spec,
               bodyUrl: parts.bodyUrl,
               headUrl: parts.headUrl,
+              bodyType: parts.bodyType,
             });
           } else if (request.opponentRomId !== undefined || spec.roleIndex > 0) {
             const rid = oppRoster[spec.roleIndex] ?? request.opponentRomId;
@@ -1068,6 +1155,7 @@ export class Cutscene3DOverlay {
                 spec,
                 bodyUrl: parts.bodyUrl,
                 headUrl: parts.headUrl,
+                bodyType: parts.bodyType,
               });
             }
           }
@@ -1181,14 +1269,31 @@ export class Cutscene3DOverlay {
           readonly mixer: ThreeNamespace.AnimationMixer;
         }
         const sharedClip = actorAnimGltf.animations[0];
+        const clipsByBodyType = new Map<BodyTypeName, ThreeNamespace.AnimationClip>();
+        const getClipForBodyType = (bt: BodyTypeName): ThreeNamespace.AnimationClip | undefined => {
+          if (!sharedClip) return undefined;
+          let cached = clipsByBodyType.get(bt);
+          if (!cached) {
+            cached = retargetClipForBodyType(
+              THREE,
+              sharedClip,
+              bt,
+              this.playersIndexCache?.skeletonRestPos,
+            );
+            clipsByBodyType.set(bt, cached);
+          }
+          return cached;
+        };
+
         const actorRuntimes: ActiveActorRuntime[] = [];
         for (let i = 0; i < actorsToAssemble.length; i++) {
           const actorRoot = assembledActors[i];
           prepareChar(actorRoot);
           scene.add(actorRoot);
           const mixer = new THREE.AnimationMixer(actorRoot);
-          if (sharedClip) {
-            mixer.clipAction(sharedClip).play();
+          const bodyClip = getClipForBodyType(actorsToAssemble[i].bodyType);
+          if (bodyClip) {
+            mixer.clipAction(bodyClip).play();
           }
           actorRuntimes.push({
             spec: actorsToAssemble[i].spec,
