@@ -9,6 +9,27 @@ export type MatchDurationMode = 'short' | 'normal';
 export const HALF_DURATION_SECONDS = 150; // 2:30 minutos reales por parte (Normal)
 export const SHORT_HALF_DURATION_SECONDS = 90; // 1:30 minutos reales por parte (Corto)
 
+// Combo de pases en vivo (a partir de ×2: +4% por pase hasta +20%)
+export const PASS_COMBO_STEP_BONUS = 0.04;
+export const PASS_COMBO_MAX_BONUS = 0.2;
+
+export function getPassComboBonus(comboCount: number): number {
+  if (comboCount < 2) {
+    return 0;
+  }
+  return Math.min(PASS_COMBO_MAX_BONUS, (comboCount - 1) * PASS_COMBO_STEP_BONUS);
+}
+
+// Modo Furia / Tensión de equipo (0–100%, dura 15s)
+export const FURY_MAX = 100;
+export const FURY_DURATION_SEC = 15.0;
+export const FURY_SPEED_BONUS = 0.12;
+export const FURY_PT_DISCOUNT = 0.3;
+export const FURY_POWER_BONUS = 0.12;
+
+// Urgencia visual de final de partido (últimos 30s de la 2ª parte)
+export const URGENCY_THRESHOLD_SEC = 30;
+
 const MATCH_DURATION_STORAGE_KEY = 'ie2_pvp_match_duration_v1';
 
 export function loadMatchDurationMode(): MatchDurationMode {

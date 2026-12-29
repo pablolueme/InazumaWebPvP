@@ -80,6 +80,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   private readonly carrierRing: Phaser.GameObjects.Graphics;
   private readonly passTargetRing: Phaser.GameObjects.Graphics;
   private readonly longShotAura: Phaser.GameObjects.Graphics;
+  private readonly furyAura: Phaser.GameObjects.Graphics;
   private readonly immuneRing: Phaser.GameObjects.Graphics;
   private readonly spriteGroup: Phaser.GameObjects.Container;
   private readonly chibiSprite: Phaser.GameObjects.Sprite | null;
@@ -97,6 +98,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   private isCarrier = false;
   private isPassTarget = false;
   private hasLongShotAura = false;
+  private hasFuryAura = false;
   private animTime = 0;
   private walkPhase = 0;
   private peDrainAccumulator = 0;
@@ -161,6 +163,18 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     this.longShotAura.lineStyle(1.8, 0xfb923c, 0.9);
     this.longShotAura.strokeEllipse(0, 11, 44, 19);
     this.longShotAura.setVisible(false);
+
+    // Aura encendida de Modo Furia (15s) bajo los pies del equipo activo
+    this.furyAura = scene.add.graphics();
+    const furyPrimary = config.team === 'player' ? 0xfacc15 : 0xf97316;
+    const furyOuter = config.team === 'player' ? 0x38bdf8 : 0xef4444;
+    this.furyAura.fillStyle(furyPrimary, 0.26);
+    this.furyAura.fillEllipse(0, 11, 46, 20);
+    this.furyAura.lineStyle(2.4, furyPrimary, 0.95);
+    this.furyAura.strokeEllipse(0, 11, 46, 20);
+    this.furyAura.lineStyle(1.4, furyOuter, 0.85);
+    this.furyAura.strokeEllipse(0, 11, 52, 23);
+    this.furyAura.setVisible(false);
 
     // Aro brillante de inmunidad (1.5s tras ganar un duelo)
     this.immuneRing = scene.add.graphics();
@@ -259,6 +273,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
 
     this.add([
       shadow,
+      this.furyAura,
       this.longShotAura,
       teamRing,
       this.carrierRing,
@@ -318,6 +333,18 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   public setHasLongShotAura(active: boolean): void {
     this.hasLongShotAura = active;
     this.longShotAura.setVisible(active);
+  }
+
+  public setFuryAura(active: boolean): void {
+    this.hasFuryAura = active;
+    this.furyAura.setVisible(active);
+    if (this.chibiSprite) {
+      if (active) {
+        this.chibiSprite.setTint(this.team === 'player' ? 0xfff3c4 : 0xffd6c4);
+      } else {
+        this.chibiSprite.clearTint();
+      }
+    }
   }
 
   public setKeeperHoldTimer(remainingSec: number | null, maxSec = 6.0): void {
@@ -408,6 +435,7 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     bounds: RectBounds,
     now: number,
     autoTarget: AutoMoveTarget | null = null,
+    speedMultiplier = 1.0,
   ): boolean {
     this.animTime += deltaSeconds;
 
@@ -437,7 +465,12 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       this.selectionRing.setAlpha(0.78 + 0.22 * Math.sin(this.animTime * 7));
     }
 
-    // Pulso de aura de tiro lejano [L] y anillo de receptor de pase
+    // Pulso de aura de tiro lejano [L], Modo Furia y anillo de receptor de pase
+    if (this.hasFuryAura) {
+      const fPulse = 0.62 + 0.38 * Math.sin(this.animTime * 11);
+      this.furyAura.setAlpha(fPulse);
+      this.furyAura.setScale(0.95 + 0.1 * fPulse);
+    }
     if (this.hasLongShotAura) {
       const auraPulse = 0.55 + 0.45 * Math.sin(this.animTime * 6.5);
       this.longShotAura.setAlpha(auraPulse);
@@ -476,13 +509,14 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     }
 
     const fatigueFactor = this.getFatigueSpeedFactor();
+    const effectiveSpeedMult = fatigueFactor * speedMultiplier;
     let moved = false;
     let movedOnManualPath = false;
-    let speedFactorForAnim = fatigueFactor;
+    let speedFactorForAnim = effectiveSpeedMult;
 
     if (this.manualPath.length > 0) {
-      // Ruta manual afectada por el cansancio real de PE
-      let remainingStep = this.moveSpeed * fatigueFactor * deltaSeconds;
+      // Ruta manual afectada por el cansancio real de PE y el boost de Modo Furia
+      let remainingStep = this.moveSpeed * effectiveSpeedMult * deltaSeconds;
       while (this.manualPath.length > 0 && remainingStep > 0) {
         const target = this.manualPath[0];
         const dist = distanceBetween({ x: this.x, y: this.y }, target);
@@ -510,10 +544,10 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
         movedOnManualPath = true;
       }
     } else if (autoTarget !== null && autoTarget.speedPxPerSec > 0) {
-      // Movimiento automático también afectado por la fatiga de PE
+      // Movimiento automático también afectado por la fatiga de PE y el boost de Modo Furia
       const dist = distanceBetween({ x: this.x, y: this.y }, autoTarget);
       if (dist > 8) {
-        const effectiveAutoSpeed = autoTarget.speedPxPerSec * fatigueFactor;
+        const effectiveAutoSpeed = autoTarget.speedPxPerSec * effectiveSpeedMult;
         const step = Math.min(dist, effectiveAutoSpeed * deltaSeconds);
         const dirX = (autoTarget.x - this.x) / dist;
         const dirY = (autoTarget.y - this.y) / dist;

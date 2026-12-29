@@ -71,6 +71,20 @@ class AudioManager {
   private readonly listeners = new Set<(prefs: AudioPrefs) => void>();
   private unlockBound = false;
 
+  // Ambiente procedural de grada (Web Audio API puro, sin archivos extra ni cambios en manifest.json)
+  private crowdNoiseBuffer: AudioBuffer | null = null;
+  private ambienceWanted = false;
+  private ambienceIntensity = 0;
+  private ambienceDucked = false;
+  private ambienceNodes: {
+    readonly source: AudioBufferSourceNode;
+    readonly lowpass: BiquadFilterNode;
+    readonly bandpass: BiquadFilterNode;
+    readonly lfo: OscillatorNode;
+    readonly lfoGain: GainNode;
+    readonly bedGain: GainNode;
+  } | null = null;
+
   constructor() {
     this.bindFirstInteractionUnlock();
   }
@@ -93,6 +107,9 @@ class AudioManager {
     this.syncGain();
     if (muted) {
       this.stopCutsceneSfx();
+      this.teardownAmbienceNodes();
+    } else if (this.ambienceWanted) {
+      this.ensureAmbienceRunning();
     }
     this.emitPrefs();
   }
@@ -109,6 +126,11 @@ class AudioManager {
     };
     this.savePrefs();
     this.syncGain();
+    if (this.prefs.muted) {
+      this.teardownAmbienceNodes();
+    } else if (this.ambienceWanted) {
+      this.ensureAmbienceRunning();
+    }
     this.emitPrefs();
   }
 
@@ -226,6 +248,270 @@ class AudioManager {
       }
     }
     this.activeCutsceneNodes.clear();
+  }
+
+  /** Inicia el murmullo sutil procedural de estadio (se respeta silencio/volumen al instante). */
+  public startStadiumAmbience(): void {
+    this.ambienceWanted = true;
+    this.ambienceDucked = false;
+    if (!this.isMuted()) {
+      this.ensureAmbienceRunning();
+    }
+  }
+
+  /** Detiene limpiamente el ambiente procedural de grada (al volver al menú o cerrar escena). */
+  public stopStadiumAmbience(): void {
+    this.ambienceWanted = false;
+    this.ambienceDucked = false;
+    this.teardownAmbienceNodes();
+  }
+
+  /**
+   * Ajusta la intensidad de la grada en tiempo real (0 = tranquilo en mediocampo, 1 = tensión máxima en área / últimos 30s).
+   */
+  public setStadiumIntensity(intensity01: number): void {
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(intensity01) ? intensity01 : 0));
+    this.ambienceIntensity = clamped;
+    if (this.ambienceWanted && !this.isMuted() && !this.ambienceNodes && this.ctx?.state === 'running') {
+      this.ensureAmbienceRunning();
+    }
+    this.applyAmbienceParams();
+  }
+
+  /** Atenúa temporalmente el murmullo de grada durante cinemáticas 3D para priorizar los SFX SEDL. */
+  public setStadiumDucked(ducked: boolean): void {
+    if (this.ambienceDucked === ducked) return;
+    this.ambienceDucked = ducked;
+    this.applyAmbienceParams();
+  }
+
+  /**
+   * Dispara un rugido/ovación procedural breve y filtrado en paradas, bloqueos, palos/fallos, goles o Modo Furia.
+   */
+  public triggerCrowdSurge(kind: 'save' | 'block' | 'miss' | 'goal' | 'fury'): void {
+    if (this.isMuted()) {
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') {
+      return;
+    }
+    const buf = this.getOrCreateCrowdNoiseBuffer(ctx);
+    if (!buf) {
+      return;
+    }
+    try {
+      const now = ctx.currentTime;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.Q.setValueAtTime(kind === 'miss' ? 1.8 : 0.95, now);
+
+      const env = ctx.createGain();
+      let duration = 0.95;
+      let peakGain = 0.14;
+      let startFreq = 720;
+      let endFreq = 980;
+
+      if (kind === 'goal') {
+        duration = 1.85;
+        peakGain = 0.24;
+        startFreq = 680;
+        endFreq = 1280;
+      } else if (kind === 'fury') {
+        duration = 1.05;
+        peakGain = 0.18;
+        startFreq = 520;
+        endFreq = 1350;
+      } else if (kind === 'miss') {
+        duration = 0.85;
+        peakGain = 0.14;
+        startFreq = 1040;
+        endFreq = 460;
+      } else if (kind === 'save') {
+        duration = 1.0;
+        peakGain = 0.17;
+        startFreq = 760;
+        endFreq = 1120;
+      } else {
+        // block
+        duration = 0.8;
+        peakGain = 0.15;
+        startFreq = 640;
+        endFreq = 960;
+      }
+
+      filter.frequency.setValueAtTime(startFreq, now);
+      filter.frequency.exponentialRampToValueAtTime(endFreq, now + duration * 0.42);
+      filter.frequency.exponentialRampToValueAtTime(Math.max(360, startFreq * 0.8), now + duration);
+
+      env.gain.setValueAtTime(0.0001, now);
+      env.gain.linearRampToValueAtTime(peakGain, now + Math.min(0.16, duration * 0.18));
+      env.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+
+      src.connect(filter);
+      filter.connect(env);
+      env.connect(this.masterGain);
+      src.onended = () => {
+        try {
+          src.disconnect();
+          filter.disconnect();
+          env.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+      src.start(now, Math.random() * 1.5);
+      src.stop(now + duration + 0.05);
+    } catch {
+      // fallback silencioso
+    }
+  }
+
+  private getOrCreateCrowdNoiseBuffer(ctx: AudioContext): AudioBuffer | null {
+    if (this.crowdNoiseBuffer && this.crowdNoiseBuffer.sampleRate === ctx.sampleRate) {
+      return this.crowdNoiseBuffer;
+    }
+    try {
+      const durationSec = 3.0;
+      const length = Math.max(1024, Math.floor(ctx.sampleRate * durationSec));
+      const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+
+      // Ruido rosa (filtro Paul Kellet) suavizado para sonar como murmullo cálido de grada
+      let b0 = 0;
+      let b1 = 0;
+      let b2 = 0;
+      let b3 = 0;
+      let b4 = 0;
+      let b5 = 0;
+      let b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.969 * b2 + white * 0.153852;
+        b3 = 0.8665 * b3 + white * 0.3104856;
+        b4 = 0.55 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.016898;
+        const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.085;
+        b6 = white * 0.115926;
+        data[i] = Math.max(-0.95, Math.min(0.95, pink));
+      }
+
+      // Crossfade suave en bordes del buffer para loop 100% libre de clics
+      const fadeSamples = Math.min(2048, Math.floor(length * 0.05));
+      for (let i = 0; i < fadeSamples; i++) {
+        const w = i / fadeSamples;
+        data[i] = data[i] * w + data[length - fadeSamples + i] * (1 - w);
+      }
+
+      this.crowdNoiseBuffer = buffer;
+      return buffer;
+    } catch {
+      return null;
+    }
+  }
+
+  private ensureAmbienceRunning(): void {
+    if (!this.ambienceWanted || this.isMuted() || this.ambienceNodes) {
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') {
+      return;
+    }
+    const buf = this.getOrCreateCrowdNoiseBuffer(ctx);
+    if (!buf) {
+      return;
+    }
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = buf;
+      source.loop = true;
+
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = 'lowpass';
+      lowpass.frequency.value = 540;
+      lowpass.Q.value = 0.7;
+
+      const bandpass = ctx.createBiquadFilter();
+      bandpass.type = 'bandpass';
+      bandpass.frequency.value = 640;
+      bandpass.Q.value = 0.65;
+
+      const bedGain = ctx.createGain();
+      bedGain.gain.value = 0.001;
+
+      // Modulación orgánica lenta (~0.24 Hz) para que la grada "respire"
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.24;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = 55;
+      lfo.connect(lfoGain);
+      lfoGain.connect(bandpass.frequency);
+
+      source.connect(lowpass);
+      lowpass.connect(bandpass);
+      bandpass.connect(bedGain);
+      bedGain.connect(this.masterGain);
+
+      source.start(0);
+      lfo.start(0);
+
+      this.ambienceNodes = { source, lowpass, bandpass, lfo, lfoGain, bedGain };
+      this.applyAmbienceParams();
+    } catch {
+      this.teardownAmbienceNodes();
+    }
+  }
+
+  private applyAmbienceParams(): void {
+    if (!this.ambienceNodes || !this.ctx) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const t = this.ambienceIntensity;
+    const duckFactor = this.ambienceDucked ? 0.22 : 1.0;
+    const targetGain = (0.032 + t * 0.088) * duckFactor;
+    const targetLowFreq = 460 + t * 440;
+    const targetBandFreq = 580 + t * 460;
+
+    try {
+      this.ambienceNodes.bedGain.gain.setTargetAtTime(targetGain, now, 0.25);
+      this.ambienceNodes.lowpass.frequency.setTargetAtTime(targetLowFreq, now, 0.25);
+      this.ambienceNodes.bandpass.frequency.setTargetAtTime(targetBandFreq, now, 0.25);
+    } catch {
+      // ignore
+    }
+  }
+
+  private teardownAmbienceNodes(): void {
+    const nodes = this.ambienceNodes;
+    if (!nodes) {
+      return;
+    }
+    this.ambienceNodes = null;
+    try {
+      nodes.source.stop();
+      nodes.source.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      nodes.lfo.stop();
+      nodes.lfo.disconnect();
+      nodes.lfoGain.disconnect();
+      nodes.lowpass.disconnect();
+      nodes.bandpass.disconnect();
+      nodes.bedGain.disconnect();
+    } catch {
+      // ignore
+    }
   }
 
   private startCutsceneBuffer(
@@ -390,11 +676,24 @@ class AudioManager {
     }
     this.unlockBound = true;
     const unlock = (): void => {
-      this.ensureContext();
+      const ctx = this.ensureContext();
       void this.ensureManifest();
-      if (this.ctx && this.ctx.state === 'running') {
-        window.removeEventListener('pointerdown', unlock, true);
-        window.removeEventListener('keydown', unlock, true);
+      if (ctx) {
+        if (ctx.state === 'running') {
+          if (this.ambienceWanted && !this.isMuted()) {
+            this.ensureAmbienceRunning();
+          }
+          window.removeEventListener('pointerdown', unlock, true);
+          window.removeEventListener('keydown', unlock, true);
+        } else {
+          void ctx.resume().then(() => {
+            if (this.ambienceWanted && !this.isMuted()) {
+              this.ensureAmbienceRunning();
+            }
+          }).catch(() => {
+            // ignore
+          });
+        }
       }
     };
     window.addEventListener('pointerdown', unlock, true);

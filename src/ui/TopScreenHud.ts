@@ -98,6 +98,20 @@ export interface TacticalSlowHudState {
   readonly maxCooldownSec: number;
 }
 
+export interface FuryHudState {
+  readonly homePct: number;
+  readonly awayPct: number;
+  readonly homeActiveSec: number;
+  readonly awayActiveSec: number;
+  readonly maxSec: number;
+}
+
+export interface PassComboHudState {
+  readonly count: number;
+  readonly team: 'player' | 'rival' | null;
+  readonly bonusPct: number;
+}
+
 export interface TopScreenHudState {
   homeName: string;
   awayName: string;
@@ -166,8 +180,15 @@ export class TopScreenHud {
   private readonly awayNameEl: HTMLElement;
   private readonly homeScoreEl: HTMLElement;
   private readonly awayScoreEl: HTMLElement;
+  private readonly clockBoxEl: HTMLElement;
   private readonly halfLabelEl: HTMLElement;
   private readonly timerEl: HTMLElement;
+  private readonly homeFuryMeterEl: HTMLElement;
+  private readonly homeFuryFillEl: HTMLElement;
+  private readonly homeFuryLabelEl: HTMLElement;
+  private readonly awayFuryMeterEl: HTMLElement;
+  private readonly awayFuryFillEl: HTMLElement;
+  private readonly awayFuryLabelEl: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly homeDuelCardEl: HTMLElement;
   private readonly awayDuelCardEl: HTMLElement;
@@ -187,6 +208,10 @@ export class TopScreenHud {
   private readonly tacticalSlowBtn: HTMLButtonElement | null;
   private readonly tacticalSlowLabelEl: HTMLElement | null;
   private readonly tacticalSlowBarEl: HTMLElement | null;
+  private readonly furyBtn: HTMLButtonElement | null;
+  private readonly furyBannerEl: HTMLElement | null;
+  private readonly passComboBadgeEl: HTMLElement | null;
+  private readonly urgencyVignetteEl: HTMLElement | null;
   private readonly radarCanvas: HTMLCanvasElement | null;
 
   private lastSelectedProfileId: string | null = null;
@@ -200,10 +225,12 @@ export class TopScreenHud {
   private cutsceneSpeedHandler: ((speed: CutsceneSpeedMode) => void) | null = null;
   private cutsceneBgHandler: ((mode: CutsceneBackgroundMode) => void) | null = null;
   private tacticalSlowHandler: (() => void) | null = null;
+  private furyActivateHandler: (() => void) | null = null;
   private radarClickHandler: ((normX: number, normY: number) => void) | null = null;
   private cutsceneBgMode: CutsceneBackgroundMode = 'stadium';
   private cutsceneSpeedMode: CutsceneSpeedMode = 1;
   private evoToastTimer: number | null = null;
+  private furyBannerTimer: number | null = null;
 
   constructor(
     container: HTMLElement,
@@ -224,16 +251,24 @@ export class TopScreenHud {
           <span class="hud-team-badge"></span>
           <span class="hud-team-role-pill hud-team-role-pill--home">TU EQUIPO</span>
           <span class="hud-team-name" data-role="home-name">${escapeHtml(initialState.homeName)}</span>
+          <span class="hud-fury-meter hud-fury-meter--home" data-role="home-fury-meter" title="Tensión / Modo Furia (100% -> F)">
+            <span class="hud-fury-track"><span class="hud-fury-fill" data-role="home-fury-fill" style="width:0%"></span></span>
+            <span class="hud-fury-label" data-role="home-fury-label">🔥 0%</span>
+          </span>
           <span class="hud-score" data-role="home-score">${initialState.homeScore}</span>
         </div>
 
-        <div class="hud-clock">
+        <div class="hud-clock" data-role="hud-clock">
           <span class="hud-clock-label" data-role="half-label">${initialHalf}ª PARTE</span>
           <span class="hud-clock-value" data-role="timer">${formatMatchClock(initialState.remainingSeconds)}</span>
         </div>
 
         <div class="hud-team hud-team--away">
           <span class="hud-score" data-role="away-score">${initialState.awayScore}</span>
+          <span class="hud-fury-meter hud-fury-meter--away" data-role="away-fury-meter" title="Tensión / Modo Furia rival">
+            <span class="hud-fury-label" data-role="away-fury-label">0% 🔥</span>
+            <span class="hud-fury-track"><span class="hud-fury-fill" data-role="away-fury-fill" style="width:0%"></span></span>
+          </span>
           <span class="hud-team-name" data-role="away-name">${escapeHtml(initialState.awayName)}</span>
           <span class="hud-team-role-pill hud-team-role-pill--away">IA RIVAL</span>
           <span class="hud-team-badge"></span>
@@ -375,6 +410,10 @@ export class TopScreenHud {
     const controlsHost = fieldControlsContainer ?? container;
     if (fieldControlsContainer) {
       fieldControlsContainer.innerHTML = `
+        <div class="field-urgency-vignette" data-role="urgency-vignette" hidden></div>
+        <div class="field-combo-badge" data-role="pass-combo-badge" hidden></div>
+        <div class="field-fury-banner" data-role="fury-banner" hidden></div>
+
         <button
           type="button"
           class="field-float-btn field-float-btn--shot"
@@ -390,6 +429,15 @@ export class TopScreenHud {
         </div>
 
         <div class="field-float-cam" data-role="field-cam-dock">
+          <button
+            type="button"
+            class="field-float-btn field-float-btn--fury"
+            data-role="fury-btn"
+            disabled
+            title="Modo Furia (tecla F al 100%): 15s con +12% velocidad, -30% PT y +12% potencia"
+          >
+            🔥 Furia 0%
+          </button>
           <button
             type="button"
             class="field-float-btn field-float-btn--tactic"
@@ -413,7 +461,7 @@ export class TopScreenHud {
         </div>
 
         <div class="field-hotkey-hint" data-role="hotkey-hint">
-          1/2/3 Táctica · Tab/C Lenta · Q/E Jugador · P Cambios · Espacio Centrar
+          1/2/3 Táctica · Tab/C Lenta · F Furia · Q/E Jugador · P Cambios · Espacio Centrar
         </div>
       `;
     }
@@ -422,8 +470,15 @@ export class TopScreenHud {
     this.awayNameEl = this.requireElement(container, '[data-role="away-name"]');
     this.homeScoreEl = this.requireElement(container, '[data-role="home-score"]');
     this.awayScoreEl = this.requireElement(container, '[data-role="away-score"]');
+    this.clockBoxEl = this.requireElement(container, '[data-role="hud-clock"]');
     this.halfLabelEl = this.requireElement(container, '[data-role="half-label"]');
     this.timerEl = this.requireElement(container, '[data-role="timer"]');
+    this.homeFuryMeterEl = this.requireElement(container, '[data-role="home-fury-meter"]');
+    this.homeFuryFillEl = this.requireElement(container, '[data-role="home-fury-fill"]');
+    this.homeFuryLabelEl = this.requireElement(container, '[data-role="home-fury-label"]');
+    this.awayFuryMeterEl = this.requireElement(container, '[data-role="away-fury-meter"]');
+    this.awayFuryFillEl = this.requireElement(container, '[data-role="away-fury-fill"]');
+    this.awayFuryLabelEl = this.requireElement(container, '[data-role="away-fury-label"]');
     this.statusEl = this.requireElement(container, '[data-role="status-text"]');
     this.homeDuelCardEl = this.requireElement(container, '[data-role="duel-home"]');
     this.awayDuelCardEl = this.requireElement(container, '[data-role="duel-away"]');
@@ -456,6 +511,10 @@ export class TopScreenHud {
     this.tacticalSlowBtn = controlsHost.querySelector<HTMLButtonElement>('[data-role="tactical-slow-btn"]');
     this.tacticalSlowLabelEl = controlsHost.querySelector<HTMLElement>('[data-role="tactical-slow-label"]');
     this.tacticalSlowBarEl = controlsHost.querySelector<HTMLElement>('[data-role="tactical-slow-bar"]');
+    this.furyBtn = controlsHost.querySelector<HTMLButtonElement>('[data-role="fury-btn"]');
+    this.furyBannerEl = controlsHost.querySelector<HTMLElement>('[data-role="fury-banner"]');
+    this.passComboBadgeEl = controlsHost.querySelector<HTMLElement>('[data-role="pass-combo-badge"]');
+    this.urgencyVignetteEl = controlsHost.querySelector<HTMLElement>('[data-role="urgency-vignette"]');
     this.radarCanvas = controlsHost.querySelector<HTMLCanvasElement>('[data-role="radar-canvas"]');
 
     // Evitar que clics sobre los botones flotantes o radar se propaguen al canvas de Phaser
@@ -466,6 +525,7 @@ export class TopScreenHud {
       this.centerCamBtn,
       this.longShotBtn,
       this.tacticalSlowBtn,
+      this.furyBtn,
       this.radarCanvas,
     ];
     for (const el of leakTargets) {
@@ -556,6 +616,10 @@ export class TopScreenHud {
       this.tacticalSlowHandler?.();
     });
 
+    this.furyBtn?.addEventListener('click', () => {
+      this.furyActivateHandler?.();
+    });
+
     const hudMuteBtn = container.querySelector<HTMLButtonElement>('[data-role="hud-audio-mute"]');
     const hudVolSlider = container.querySelector<HTMLInputElement>('[data-role="hud-audio-vol"]');
     if (hudMuteBtn || hudVolSlider) {
@@ -593,6 +657,96 @@ export class TopScreenHud {
 
   public onTacticalSlowToggle(handler: () => void): void {
     this.tacticalSlowHandler = handler;
+  }
+
+  public onFuryActivate(handler: () => void): void {
+    this.furyActivateHandler = handler;
+  }
+
+  public setFuryState(state: FuryHudState): void {
+    const homeActive = state.homeActiveSec > 0.01;
+    const awayActive = state.awayActiveSec > 0.01;
+    const homePct = homeActive
+      ? Math.max(0, Math.min(100, (state.homeActiveSec / Math.max(0.1, state.maxSec)) * 100))
+      : Math.max(0, Math.min(100, state.homePct));
+    const awayPct = awayActive
+      ? Math.max(0, Math.min(100, (state.awayActiveSec / Math.max(0.1, state.maxSec)) * 100))
+      : Math.max(0, Math.min(100, state.awayPct));
+
+    const homeReady = !homeActive && state.homePct >= 99.9;
+    const awayReady = !awayActive && state.awayPct >= 99.9;
+
+    this.homeFuryFillEl.style.width = `${homePct.toFixed(1)}%`;
+    this.homeFuryLabelEl.textContent = homeActive
+      ? `🔥 ${state.homeActiveSec.toFixed(1)}s`
+      : homeReady
+        ? '🔥 ¡LISTA!'
+        : `🔥 ${Math.floor(state.homePct)}%`;
+    this.homeFuryMeterEl.classList.toggle('is-ready', homeReady);
+    this.homeFuryMeterEl.classList.toggle('is-active', homeActive);
+
+    this.awayFuryFillEl.style.width = `${awayPct.toFixed(1)}%`;
+    this.awayFuryLabelEl.textContent = awayActive
+      ? `${state.awayActiveSec.toFixed(1)}s 🔥`
+      : awayReady
+        ? '¡LISTA! 🔥'
+        : `${Math.floor(state.awayPct)}% 🔥`;
+    this.awayFuryMeterEl.classList.toggle('is-ready', awayReady);
+    this.awayFuryMeterEl.classList.toggle('is-active', awayActive);
+
+    if (this.furyBtn) {
+      this.furyBtn.disabled = !homeReady;
+      this.furyBtn.classList.toggle('is-ready', homeReady);
+      this.furyBtn.classList.toggle('is-active', homeActive);
+      if (homeActive) {
+        this.furyBtn.textContent = `🔥 FURIA ${state.homeActiveSec.toFixed(1)}s`;
+      } else if (homeReady) {
+        this.furyBtn.textContent = '🔥 FURIA [F]';
+      } else {
+        this.furyBtn.textContent = `🔥 Furia ${Math.floor(state.homePct)}%`;
+      }
+    }
+  }
+
+  public showFuryBanner(team: 'player' | 'rival', teamName: string): void {
+    if (!this.furyBannerEl) return;
+    if (this.furyBannerTimer !== null) {
+      window.clearTimeout(this.furyBannerTimer);
+      this.furyBannerTimer = null;
+    }
+    this.furyBannerEl.className = `field-fury-banner field-fury-banner--${team}`;
+    this.furyBannerEl.innerHTML = `
+      <span class="field-fury-banner-title">🔥 ¡MODO FURIA!</span>
+      <span class="field-fury-banner-sub">${escapeHtml(teamName)} · +12% Vel · -30% PT · +12% Pot · 15s</span>
+    `;
+    this.furyBannerEl.hidden = false;
+    this.furyBannerTimer = window.setTimeout(() => {
+      if (this.furyBannerEl) {
+        this.furyBannerEl.hidden = true;
+      }
+      this.furyBannerTimer = null;
+    }, 1850);
+  }
+
+  public setPassComboState(state: PassComboHudState): void {
+    if (!this.passComboBadgeEl) return;
+    if (state.count < 2 || !state.team) {
+      this.passComboBadgeEl.hidden = true;
+      return;
+    }
+    const bonusText = state.bonusPct > 0 ? ` · +${Math.round(state.bonusPct)}%` : '';
+    this.passComboBadgeEl.className = `field-combo-badge field-combo-badge--${state.team}`;
+    this.passComboBadgeEl.innerHTML = `⚡ <strong>COMBO ×${state.count}</strong>${bonusText}`;
+    this.passComboBadgeEl.hidden = false;
+  }
+
+  public setUrgencyState(active: boolean, isCloseScore: boolean): void {
+    this.clockBoxEl.classList.toggle('is-urgent', active);
+    this.clockBoxEl.classList.toggle('is-close', active && isCloseScore);
+    if (this.urgencyVignetteEl) {
+      this.urgencyVignetteEl.hidden = !active;
+      this.urgencyVignetteEl.classList.toggle('is-close', active && isCloseScore);
+    }
   }
 
   public onRadarClick(handler: (normX: number, normY: number) => void): void {

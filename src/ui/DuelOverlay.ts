@@ -4,6 +4,7 @@ import {
   getAffordableLongShots,
   getAffordableShotBlockHissatsu,
   getEffectiveHissatsuPower,
+  getEffectivePtCost,
   getElementAdvantage,
   getHissatsuDisplayName,
   getHissatsuEvolutionBonus,
@@ -107,15 +108,21 @@ function renderTechButtonHtml(
   canAfford: boolean,
   dataAttrName: 'data-tech-id' | 'data-shot-tech-id' | 'data-keeper-tech-id' | 'data-block-tech-id',
   opponentElement?: Element,
+  ptDiscount = 0,
 ): string {
   const elMeta = ELEMENT_LABELS[tech.element];
   const displayName = escapeHtml(getHissatsuDisplayName(tech));
   const evoBonus = getHissatsuEvolutionBonus(tech);
   const effectivePower = getEffectiveHissatsuPower(tech);
+  const effectiveCost = getEffectivePtCost(tech, ptDiscount);
   const powerHtml =
     evoBonus > 0
       ? `<span class="duel-tech-power">Pot. ${effectivePower} <span class="duel-tech-evo-bonus">(+${evoBonus})</span></span>`
       : `<span class="duel-tech-power">Pot. ${effectivePower}</span>`;
+  const costHtml =
+    effectiveCost < tech.ptCost
+      ? `<span class="duel-tech-cost duel-tech-cost--fury"><s>${tech.ptCost}</s> ${effectiveCost} PT</span>`
+      : `<span class="duel-tech-cost">${tech.ptCost} PT</span>`;
 
   return `
     <button
@@ -138,7 +145,7 @@ function renderTechButtonHtml(
       </span>
       <span class="duel-tech-meta">
         ${powerHtml}
-        <span class="duel-tech-cost">${tech.ptCost} PT</span>
+        ${costHtml}
       </span>
     </button>
   `;
@@ -194,6 +201,8 @@ export interface GoalCelebrationOptions {
 export interface DecisionTimerOptions {
   readonly timeoutMs?: number;
   readonly onTimeout?: () => void;
+  readonly ptDiscount?: number;
+  readonly bonusNote?: string;
 }
 
 export interface OpenShotMenuOptions extends DecisionTimerOptions {
@@ -229,8 +238,9 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
+    const ptDiscount = options.ptDiscount ?? 0;
     const matchingTechs = userProfile.hissatsu.filter((tech) => tech.type === techType);
-    const affordableTechs = getAffordableHissatsu(userProfile, techType);
+    const affordableTechs = getAffordableHissatsu(userProfile, techType, ptDiscount);
     const hasAffordableTech = affordableTechs.length > 0;
     let hissatsuMenuOpen = false;
     let settled = false;
@@ -248,15 +258,19 @@ export class DuelOverlay {
     const rolePrompt = techType === 'REGATE' ? 'Elige regate' : 'Elige defensa';
     const elMeta = ELEMENT_LABELS[userProfile.element];
     const oppElMeta = ELEMENT_LABELS[opponentProfile.element];
+    const bonusHtml = options.bonusNote
+      ? `<span class="duel-bonus-pill">${escapeHtml(options.bonusNote)}</span>`
+      : '';
 
     const techListHtml = matchingTechs
       .map((tech) =>
         renderTechButtonHtml(
           userProfile,
           tech,
-          userProfile.stats.pt >= tech.ptCost,
+          userProfile.stats.pt >= getEffectivePtCost(tech, ptDiscount),
           'data-tech-id',
           opponentProfile.element,
+          ptDiscount,
         ),
       )
       .join('');
@@ -264,7 +278,7 @@ export class DuelOverlay {
     this.container.innerHTML = `
       <div class="duel-dock">
         <div class="duel-tech-drawer" data-role="tech-drawer" hidden>
-          <div class="duel-tech-drawer-title">${drawerTitle} (vs ${escapeHtml(opponentProfile.shortName)} · ${oppElMeta.label})</div>
+          <div class="duel-tech-drawer-title">${drawerTitle} (vs ${escapeHtml(opponentProfile.shortName)} · ${oppElMeta.label})${ptDiscount > 0 ? ' · 🔥 -30% PT' : ''}</div>
           <div class="duel-tech-list">
             ${techListHtml || '<div class="duel-tech-empty">Sin técnicas disponibles</div>'}
           </div>
@@ -279,6 +293,7 @@ export class DuelOverlay {
               <span class="duel-actor-name">${escapeHtml(userProfile.name)}</span>
               <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
               ${renderElementAdvantageBadge(userProfile.element, opponentProfile.element)}
+              ${bonusHtml}
               <span class="duel-actor-prompt">${rolePrompt}</span>
             </div>
             <div class="duel-actor-sub">
@@ -303,7 +318,7 @@ export class DuelOverlay {
             <span class="duel-btn-label">Supertécnica</span>
             <span class="duel-btn-sub">${
               hasAffordableTech
-                ? `${affordableTechs.length} disp. (desde ${Math.min(...affordableTechs.map((t) => t.ptCost))} PT)`
+                ? `${affordableTechs.length} disp. (desde ${Math.min(...affordableTechs.map((t) => getEffectivePtCost(t, ptDiscount)))} PT)`
                 : matchingTechs.length === 0
                   ? 'No tiene'
                   : 'PT insuficiente'
@@ -343,7 +358,7 @@ export class DuelOverlay {
       btn.addEventListener('click', () => {
         const techId = btn.dataset.techId;
         const selected = matchingTechs.find((t) => t.id === techId);
-        if (selected && userProfile.stats.pt >= selected.ptCost) {
+        if (selected && userProfile.stats.pt >= getEffectivePtCost(selected, ptDiscount)) {
           commitChoice({ action: 'SUPERTECNICA', hissatsu: selected });
         }
       });
@@ -371,13 +386,14 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
+    const ptDiscount = options.ptDiscount ?? 0;
     const longShotOnly = Boolean(options.longShotOnly);
     const shotTechs = longShotOnly
       ? shooter.hissatsu.filter((tech) => tech.type === 'TIRO' && Boolean(tech.isLongShot))
       : shooter.hissatsu.filter((tech) => tech.type === 'TIRO');
     const affordableShots = longShotOnly
-      ? getAffordableLongShots(shooter)
-      : getAffordableHissatsu(shooter, 'TIRO');
+      ? getAffordableLongShots(shooter, ptDiscount)
+      : getAffordableHissatsu(shooter, 'TIRO', ptDiscount);
     const hasAffordableShot = affordableShots.length > 0;
     let drawerOpen = longShotOnly;
     let settled = false;
@@ -390,14 +406,19 @@ export class DuelOverlay {
       onChoose(choice);
     };
 
+    const bonusHtml = options.bonusNote
+      ? `<span class="duel-bonus-pill">${escapeHtml(options.bonusNote)}</span>`
+      : '';
+
     const techListHtml = shotTechs
       .map((tech) =>
         renderTechButtonHtml(
           shooter,
           tech,
-          shooter.stats.pt >= tech.ptCost,
+          shooter.stats.pt >= getEffectivePtCost(tech, ptDiscount),
           'data-shot-tech-id',
           keeper.element,
+          ptDiscount,
         ),
       )
       .join('');
@@ -409,7 +430,7 @@ export class DuelOverlay {
             longShotOnly
               ? `Tiros Lejanos (L) contra ${escapeHtml(keeper.shortName)}`
               : `Supertécnicas de Tiro contra ${escapeHtml(keeper.shortName)}`
-          }</div>
+          }${ptDiscount > 0 ? ' · 🔥 -30% PT' : ''}</div>
           <div class="duel-tech-list">
             ${techListHtml || '<div class="duel-tech-empty">Sin tiros especiales disponibles</div>'}
           </div>
@@ -424,6 +445,7 @@ export class DuelOverlay {
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(shooter.shortName)}</span>
                 ${renderElementAdvantageBadge(shooter.element, keeper.element, true)}
+                ${bonusHtml}
               </div>
               <span class="duel-actor-sub">Tir ${shooter.stats.tiro} · ${shooter.stats.pt} PT</span>
             </div>
@@ -464,7 +486,7 @@ export class DuelOverlay {
             <span class="duel-btn-label">${longShotOnly ? 'Tiro Lejano (L)' : 'Supertécnica de Tiro'}</span>
             <span class="duel-btn-sub">${
               hasAffordableShot
-                ? `${escapeHtml(getHissatsuDisplayName(affordableShots[0]))} (${affordableShots[0].ptCost} PT)`
+                ? `${escapeHtml(getHissatsuDisplayName(affordableShots[0]))} (${getEffectivePtCost(affordableShots[0], ptDiscount)} PT)`
                 : shotTechs.length === 0
                   ? 'No tiene tiro'
                   : 'PT insuficiente'
@@ -503,7 +525,7 @@ export class DuelOverlay {
       btn.addEventListener('click', () => {
         const techId = btn.dataset.shotTechId;
         const selected = shotTechs.find((t) => t.id === techId);
-        if (selected && shooter.stats.pt >= selected.ptCost) {
+        if (selected && shooter.stats.pt >= getEffectivePtCost(selected, ptDiscount)) {
           commitShot({ isHissatsu: true, hissatsu: selected });
         }
       });
@@ -532,11 +554,12 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
+    const ptDiscount = options.ptDiscount ?? 0;
     const shotElement = shooterChoice.isHissatsu && shooterChoice.hissatsu
       ? shooterChoice.hissatsu.element
       : shooter.element;
     // Estricto: NUNCA mostrar técnicas defensivas sin flag isShotBlock (insignia B)
-    const affordableBlocks = getAffordableShotBlockHissatsu(blocker);
+    const affordableBlocks = getAffordableShotBlockHissatsu(blocker, ptDiscount);
     const hasAffordableBlock = affordableBlocks.length > 0;
     let drawerOpen = hasAffordableBlock;
     let settled = false;
@@ -550,6 +573,9 @@ export class DuelOverlay {
     };
 
     const incomingLabel = formatShotChoiceLabel(shooterChoice, '⚽ Tiro Normal');
+    const bonusHtml = options.bonusNote
+      ? `<span class="duel-bonus-pill">${escapeHtml(options.bonusNote)}</span>`
+      : '';
     const techListHtml = affordableBlocks
       .map((tech) =>
         renderTechButtonHtml(
@@ -558,6 +584,7 @@ export class DuelOverlay {
           true,
           'data-block-tech-id',
           shotElement,
+          ptDiscount,
         ),
       )
       .join('');
@@ -568,7 +595,7 @@ export class DuelOverlay {
           hasAffordableBlock
             ? `
               <div class="duel-tech-drawer" data-role="block-drawer" ${drawerOpen ? '' : 'hidden'}>
-                <div class="duel-tech-drawer-title">Intercepción en Cono Azul — Técnicas [B] de ${escapeHtml(blocker.shortName)}</div>
+                <div class="duel-tech-drawer-title">Intercepción en Cono Azul — Técnicas [B] de ${escapeHtml(blocker.shortName)}${ptDiscount > 0 ? ' · 🔥 -30% PT' : ''}</div>
                 <div class="duel-tech-list">${techListHtml}</div>
               </div>
             `
@@ -584,6 +611,7 @@ export class DuelOverlay {
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(blocker.shortName)} (${blocker.role})</span>
                 ${renderElementAdvantageBadge(blocker.element, shotElement, true)}
+                ${bonusHtml}
               </div>
               <span class="duel-actor-sub">Def ${blocker.stats.defensa} · PT ${blocker.stats.pt}/${blocker.stats.maxPt}</span>
             </div>
@@ -618,7 +646,7 @@ export class DuelOverlay {
                 >
                   <span class="duel-btn-icon">⚡</span>
                   <span class="duel-btn-label">Técnica [B]</span>
-                  <span class="duel-btn-sub">${escapeHtml(getHissatsuDisplayName(affordableBlocks[0]))} (${affordableBlocks[0].ptCost} PT)</span>
+                  <span class="duel-btn-sub">${escapeHtml(getHissatsuDisplayName(affordableBlocks[0]))} (${getEffectivePtCost(affordableBlocks[0], ptDiscount)} PT)</span>
                 </button>
               `
               : ''
@@ -654,7 +682,7 @@ export class DuelOverlay {
       btn.addEventListener('click', () => {
         const techId = btn.dataset.blockTechId;
         const selected = affordableBlocks.find((t) => t.id === techId);
-        if (selected && blocker.stats.pt >= selected.ptCost) {
+        if (selected && blocker.stats.pt >= getEffectivePtCost(selected, ptDiscount)) {
           commitBlock({ isHissatsu: true, hissatsu: selected });
         }
       });
@@ -742,13 +770,14 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     const timeoutMs = options.timeoutMs ?? DUEL_DECISION_TIMEOUT_MS;
+    const ptDiscount = options.ptDiscount ?? 0;
     const shotElement =
       shooterChoice.isHissatsu && shooterChoice.hissatsu
         ? shooterChoice.hissatsu.element
         : shooter.element;
 
     const catchTechs = keeper.hissatsu.filter((tech) => tech.type === 'PARADA');
-    const affordableCatches = getAffordableHissatsu(keeper, 'PARADA');
+    const affordableCatches = getAffordableHissatsu(keeper, 'PARADA', ptDiscount);
     const hasAffordableCatch = affordableCatches.length > 0;
     let drawerOpen = false;
     let settled = false;
@@ -762,14 +791,18 @@ export class DuelOverlay {
     };
 
     const incomingShotLabel = formatShotChoiceLabel(shooterChoice, '⚽ Tiro Normal');
+    const bonusHtml = options.bonusNote
+      ? `<span class="duel-bonus-pill">${escapeHtml(options.bonusNote)}</span>`
+      : '';
     const techListHtml = catchTechs
       .map((tech) =>
         renderTechButtonHtml(
           keeper,
           tech,
-          keeper.stats.pt >= tech.ptCost,
+          keeper.stats.pt >= getEffectivePtCost(tech, ptDiscount),
           'data-keeper-tech-id',
           shotElement,
+          ptDiscount,
         ),
       )
       .join('');
@@ -777,7 +810,7 @@ export class DuelOverlay {
     this.container.innerHTML = `
       <div class="duel-dock">
         <div class="duel-tech-drawer" data-role="keeper-drawer" hidden>
-          <div class="duel-tech-drawer-title">Supertécnicas de Parada de ${escapeHtml(keeper.shortName)}</div>
+          <div class="duel-tech-drawer-title">Supertécnicas de Parada de ${escapeHtml(keeper.shortName)}${ptDiscount > 0 ? ' · 🔥 -30% PT' : ''}</div>
           <div class="duel-tech-list">
             ${techListHtml || '<div class="duel-tech-empty">Sin técnicas de parada</div>'}
           </div>
@@ -792,6 +825,7 @@ export class DuelOverlay {
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(keeper.shortName)} (POR)</span>
                 ${renderElementAdvantageBadge(keeper.element, shotElement, true)}
+                ${bonusHtml}
               </div>
               <span class="duel-actor-sub">Def ${keeper.stats.defensa} · PT ${keeper.stats.pt}/${keeper.stats.maxPt}</span>
             </div>
@@ -825,7 +859,7 @@ export class DuelOverlay {
             <span class="duel-btn-label">Supertécnica de Parada</span>
             <span class="duel-btn-sub">${
               hasAffordableCatch
-                ? `${escapeHtml(getHissatsuDisplayName(affordableCatches[0]))} (${affordableCatches[0].ptCost} PT)`
+                ? `${escapeHtml(getHissatsuDisplayName(affordableCatches[0]))} (${getEffectivePtCost(affordableCatches[0], ptDiscount)} PT)`
                 : catchTechs.length === 0
                   ? 'No tiene parada'
                   : 'PT insuficiente'
@@ -860,7 +894,7 @@ export class DuelOverlay {
       btn.addEventListener('click', () => {
         const techId = btn.dataset.keeperTechId;
         const selected = catchTechs.find((t) => t.id === techId);
-        if (selected && keeper.stats.pt >= selected.ptCost) {
+        if (selected && keeper.stats.pt >= getEffectivePtCost(selected, ptDiscount)) {
           commitSave({ isHissatsu: true, hissatsu: selected });
         }
       });
@@ -1287,12 +1321,14 @@ export class DuelOverlay {
     counterType: Extract<HissatsuType, 'REGATE' | 'BLOQUEO'>,
     durationMs: number,
     onRespond: (counterTech: Hissatsu | null) => void,
+    ptDiscount = 0,
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
 
-    const affordableCounters = getAffordableHissatsu(userProfile, counterType);
+    const affordableCounters = getAffordableHissatsu(userProfile, counterType, ptDiscount);
     const primaryCounter = affordableCounters[0] ?? null;
+    const primaryCost = primaryCounter ? getEffectivePtCost(primaryCounter, ptDiscount) : 0;
 
     this.container.innerHTML = `
       <div class="duel-counter-card">
@@ -1330,7 +1366,9 @@ export class DuelOverlay {
                 : 'Usar Supertécnica'
             }</span>
             <span class="duel-btn-sub">${
-              primaryCounter ? `${primaryCounter.ptCost} PT` : 'Sin PT o técnica'
+              primaryCounter
+                ? `${primaryCost} PT${primaryCost < primaryCounter.ptCost ? ' (🔥 -30%)' : ''}`
+                : 'Sin PT o técnica'
             }</span>
           </button>
 
