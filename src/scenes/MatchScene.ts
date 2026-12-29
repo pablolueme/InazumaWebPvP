@@ -30,7 +30,7 @@ import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import {
   BLUE_PENALTY_BOUNDS,
   FURY_DURATION_SEC,
-  FURY_MAX,
+  FURY_PASS_TARGET,
   FURY_POWER_BONUS,
   FURY_PT_DISCOUNT,
   FURY_SPEED_BONUS,
@@ -42,7 +42,8 @@ import {
   clampPoint,
   distanceBetween,
   getHalfDurationSeconds,
-  getPassComboBonus,
+  getPassChainDefenseBonus,
+  getPassChainOffenseBonus,
   isPointInPenaltyArea,
   loadMatchDurationMode,
   sanitizeRouteFromOrigin,
@@ -212,7 +213,8 @@ export class MatchScene extends Phaser.Scene {
   private ballTrailPoints: Vec2[] = [];
   private passComboTeam: TeamId | null = null;
   private passComboCount = 0;
-  private furyCharge: Record<TeamId, number> = { player: 0, rival: 0 };
+  private passChainParticipants = new Set<string>();
+  private passChainTags: string[] = [];
   private furyActiveRemainingSec: Record<TeamId, number> = { player: 0, rival: 0 };
   private responsiveBaseZoom = BASE_CAMERA_ZOOM;
   private currentCameraZoom = BASE_CAMERA_ZOOM;
@@ -381,13 +383,6 @@ export class MatchScene extends Phaser.Scene {
         }
         return;
       }
-      if (ev.code === 'KeyF') {
-        if (!this.isDuelActive) {
-          ev.preventDefault();
-          this.tryActivateFury('player');
-        }
-        return;
-      }
       if (this.isDuelActive) {
         return;
       }
@@ -471,11 +466,6 @@ export class MatchScene extends Phaser.Scene {
     this.topHud?.onTacticalSlowToggle(() => {
       if (this.isMatchReady && !this.isDuelActive) {
         this.toggleTacticalSlowManual();
-      }
-    });
-    this.topHud?.onFuryActivate(() => {
-      if (this.isMatchReady && !this.isDuelActive) {
-        this.tryActivateFury('player');
       }
     });
     this.topHud?.onRadarClick((normX, normY) => {
@@ -791,13 +781,11 @@ export class MatchScene extends Phaser.Scene {
     this.isFreeCameraActive = false;
     this.isFreeCameraDragging = false;
     this.resetTacticalSlowState();
-    this.resetPassCombo();
-    this.furyCharge = { player: 0, rival: 0 };
     this.furyActiveRemainingSec = { player: 0, rival: 0 };
     for (const p of this.allPlayers) {
       p.setFuryAura(false);
     }
-    this.syncFuryHud();
+    this.resetPassCombo();
     this.lastUrgencyKey = '';
     this.topHud?.setUrgencyState(false, false);
     this.isMatchReady = true;
@@ -810,13 +798,20 @@ export class MatchScene extends Phaser.Scene {
     return this.furyActiveRemainingSec[team] > 0.01;
   }
 
+  private getActiveUniquePassCount(team: TeamId): number {
+    if (this.isFuryActive(team)) {
+      return FURY_PASS_TARGET;
+    }
+    return this.passComboTeam === team ? this.passComboCount : 0;
+  }
+
   private getTeamPtDiscount(team: TeamId): number {
     return this.isFuryActive(team) ? FURY_PT_DISCOUNT : 0;
   }
 
   private getTeamPowerBuff(
     team: TeamId,
-    includePassCombo: boolean,
+    role: 'offense' | 'defense',
   ): { readonly mult: number; readonly tag?: string } {
     let bonus = 0;
     const parts: string[] = [];
@@ -824,11 +819,20 @@ export class MatchScene extends Phaser.Scene {
       bonus += FURY_POWER_BONUS;
       parts.push(`🔥 Furia +${Math.round(FURY_POWER_BONUS * 100)}%`);
     }
-    if (includePassCombo && this.passComboTeam === team && this.passComboCount >= 2) {
-      const comboBonus = getPassComboBonus(this.passComboCount);
-      if (comboBonus > 0) {
-        bonus += comboBonus;
-        parts.push(`⚡ Combo ×${this.passComboCount} +${Math.round(comboBonus * 100)}%`);
+    const uniquePasses = this.getActiveUniquePassCount(team);
+    if (uniquePasses > 0) {
+      const chainBonus =
+        role === 'offense'
+          ? getPassChainOffenseBonus(uniquePasses)
+          : getPassChainDefenseBonus(uniquePasses);
+      if (chainBonus > 0) {
+        bonus += chainBonus;
+        const pctLabel = (chainBonus * 100).toFixed(1);
+        parts.push(
+          role === 'offense'
+            ? `⚡ Cadena ${uniquePasses}/${FURY_PASS_TARGET} +${pctLabel}%`
+            : `🛡️ Robo ${uniquePasses}/${FURY_PASS_TARGET} +${pctLabel}%`,
+        );
       }
     }
     return {
@@ -837,49 +841,28 @@ export class MatchScene extends Phaser.Scene {
     };
   }
 
-  private buildMenuBonusNote(team: TeamId, includePassCombo: boolean): string | undefined {
+  private buildMenuBonusNote(team: TeamId, role: 'offense' | 'defense'): string | undefined {
     const parts: string[] = [];
     if (this.isFuryActive(team)) {
       parts.push('🔥 Furia +12% · -30% PT');
     }
-    if (includePassCombo && this.passComboTeam === team && this.passComboCount >= 2) {
-      const pct = Math.round(getPassComboBonus(this.passComboCount) * 100);
-      if (pct > 0) {
-        parts.push(`⚡ Combo ×${this.passComboCount} +${pct}%`);
+    const uniquePasses = this.getActiveUniquePassCount(team);
+    if (uniquePasses > 0) {
+      const chainBonus =
+        role === 'offense'
+          ? getPassChainOffenseBonus(uniquePasses)
+          : getPassChainDefenseBonus(uniquePasses);
+      if (chainBonus > 0) {
+        parts.push(`⚡ ${uniquePasses}/${FURY_PASS_TARGET} +${(chainBonus * 100).toFixed(1)}%`);
       }
     }
     return parts.length > 0 ? parts.join(' · ') : undefined;
   }
 
-  private addFuryCharge(team: TeamId, baseAmount: number): void {
-    if (baseAmount <= 0 || this.isFuryActive(team)) {
+  private activateFury(team: TeamId): void {
+    if (!this.isMatchReady || this.isFuryActive(team)) {
       return;
     }
-    const isLosing =
-      (team === 'player' && this.homeScore < this.awayScore) ||
-      (team === 'rival' && this.awayScore < this.homeScore);
-    const amount = isLosing ? baseAmount * 1.35 : baseAmount;
-    const prev = this.furyCharge[team];
-    this.furyCharge[team] = clamp(prev + amount, 0, FURY_MAX);
-    if (this.furyCharge[team] !== prev) {
-      this.syncFuryHud();
-      if (team === 'player' && prev < FURY_MAX && this.furyCharge.player >= FURY_MAX) {
-        audioManager.playSfx('ui_confirm', 0.85);
-        this.topHud?.setStatus('🔥 ¡Modo Furia al 100%! Pulsa [F] o el botón 🔥 FURIA para activarlo (15s).');
-      }
-    }
-  }
-
-  private tryActivateFury(team: TeamId): boolean {
-    if (
-      !this.isMatchReady ||
-      this.isDuelActive ||
-      this.isFuryActive(team) ||
-      this.furyCharge[team] < FURY_MAX
-    ) {
-      return false;
-    }
-    this.furyCharge[team] = 0;
     this.furyActiveRemainingSec[team] = FURY_DURATION_SEC;
 
     const squad = team === 'player' ? this.bluePlayers : this.redPlayers;
@@ -894,7 +877,7 @@ export class MatchScene extends Phaser.Scene {
 
     this.topHud?.showFuryBanner(team, teamName);
     this.topHud?.setStatus(
-      `🔥 ¡MODO FURIA (${teamName})! 15s con +12% velocidad, -30% PT y +12% potencia.`,
+      `🔥 ¡FURIA 5s (${teamName})! 10 pases únicos completados: +12% vel, -30% PT y +12% pot.`,
     );
     this.syncFuryHud();
 
@@ -906,42 +889,82 @@ export class MatchScene extends Phaser.Scene {
     } else {
       this.cameras.main.flash(180, 249, 115, 22, false);
     }
-    return true;
   }
 
   private syncFuryHud(): void {
+    const buildSnap = (team: TeamId) => {
+      const activeSec = this.furyActiveRemainingSec[team];
+      const uniquePasses = this.getActiveUniquePassCount(team);
+      const participants = this.passComboTeam === team ? this.passChainTags : [];
+      return {
+        uniquePasses,
+        targetPasses: FURY_PASS_TARGET,
+        activeSec,
+        maxSec: FURY_DURATION_SEC,
+        offenseBonusPct: getPassChainOffenseBonus(uniquePasses) * 100,
+        defenseBonusPct: getPassChainDefenseBonus(uniquePasses) * 100,
+        participants,
+      };
+    };
+
     this.topHud?.setFuryState({
-      homePct: this.furyCharge.player,
-      awayPct: this.furyCharge.rival,
-      homeActiveSec: this.furyActiveRemainingSec.player,
-      awayActiveSec: this.furyActiveRemainingSec.rival,
-      maxSec: FURY_DURATION_SEC,
+      home: buildSnap('player'),
+      away: buildSnap('rival'),
     });
   }
 
   private resetPassCombo(): void {
     this.passComboCount = 0;
     this.passComboTeam = null;
+    this.passChainParticipants.clear();
+    this.passChainTags = [];
     this.ballTrailPoints = [];
     this.ballTrailGraphics?.clear();
     this.comboFloatBadge?.setVisible(false);
     this.topHud?.setPassComboState({ count: 0, team: null, bonusPct: 0 });
+    this.syncFuryHud();
   }
 
-  private registerCompletedPass(team: TeamId): void {
-    if (this.passComboTeam === team) {
-      this.passComboCount += 1;
-    } else {
-      this.passComboTeam = team;
-      this.passComboCount = 1;
+  private registerCompletedPass(passer: PlayerEntity, receiver: PlayerEntity): void {
+    const team = receiver.team;
+    // Mientras Furia ya está activa (5s), no se acumula la siguiente cadena
+    if (this.isFuryActive(team)) {
+      return;
     }
-    this.addFuryCharge(team, this.passComboCount >= 3 ? 11 : 8);
-    const bonusPct = Math.round(getPassComboBonus(this.passComboCount) * 100);
+
+    if (this.passComboTeam !== team) {
+      this.passComboTeam = team;
+      this.passComboCount = 0;
+      this.passChainParticipants.clear();
+      this.passChainTags = [];
+    }
+
+    // Marcar al pasador inicial para bloquear paredes repetidas (A -> B -> A)
+    if (this.passChainParticipants.size === 0) {
+      this.passChainParticipants.add(passer.entityId);
+    }
+
+    // Regla anti-spam estricta: si el receptor ya participó en la cadena actual, el pase completa normal pero NO suma
+    if (this.passChainParticipants.has(receiver.entityId)) {
+      return;
+    }
+
+    this.passChainParticipants.add(receiver.entityId);
+    this.passChainTags.push(receiver.shortName);
+    this.passComboCount = Math.min(FURY_PASS_TARGET, this.passComboCount + 1);
+
+    const bonusPct = getPassChainOffenseBonus(this.passComboCount) * 100;
     this.topHud?.setPassComboState({
       count: this.passComboCount,
       team,
       bonusPct,
     });
+    this.syncFuryHud();
+
+    // Activación automática inmediata en el 10.º pase único válido
+    if (this.passComboCount >= FURY_PASS_TARGET) {
+      this.activateFury(team);
+    }
   }
 
   private updateFuryTimersAndAi(deltaSeconds: number): void {
@@ -955,21 +978,15 @@ export class MatchScene extends Phaser.Scene {
           for (const p of squad) {
             p.setFuryAura(false);
           }
+          // Al acabar los 5s, reinicio limpio a 0/10 para volver a construir la cadena
+          if (this.passComboTeam === team) {
+            this.resetPassCombo();
+          }
         }
       }
     }
     if (changed) {
       this.syncFuryHud();
-    }
-
-    // Activación táctica de Modo Furia para la IA en momentos clave
-    if (!this.isFuryActive('rival') && this.furyCharge.rival >= FURY_MAX) {
-      const rivalAttacking = this.ballCarrier?.team === 'rival' && this.ballCarrier.y > PITCH_CY - 80;
-      const rivalDefendingDanger = this.ballCarrier?.team === 'player' && this.ballCarrier.y < PITCH_TOP + 340;
-      const lateComeback = this.currentHalf === 2 && this.awayScore <= this.homeScore && this.remainingSeconds <= 55;
-      if (rivalAttacking || rivalDefendingDanger || lateComeback) {
-        this.tryActivateFury('rival');
-      }
     }
   }
 
@@ -1023,13 +1040,13 @@ export class MatchScene extends Phaser.Scene {
       }
     }
 
-    // Badge compacto junto al portador cuando hay combo de pases activo (×2+)
+    // Badge compacto junto al portador cuando hay cadena de pases únicos activa (2+/10)
     if (activeCombo && this.ballCarrier && this.ballCarrier.team === this.passComboTeam) {
-      const bonusPct = Math.round(getPassComboBonus(this.passComboCount) * 100);
-      this.comboFloatBadge.setText(`⚡×${this.passComboCount} +${bonusPct}%`);
+      const bonusPct = getPassChainOffenseBonus(this.passComboCount) * 100;
+      this.comboFloatBadge.setText(`⚡${this.passComboCount}/10 +${bonusPct.toFixed(1)}%`);
       this.comboFloatBadge.setStyle({
         backgroundColor: this.passComboTeam === 'player' ? '#0c4a6e' : '#7f1d1d',
-        color: this.passComboCount >= 5 ? '#fde047' : '#e0f2fe',
+        color: this.passComboCount >= 7 ? '#fde047' : '#e0f2fe',
       });
       this.comboFloatBadge.setPosition(this.ballCarrier.x + 26, this.ballCarrier.y - 24);
       this.comboFloatBadge.setVisible(true);
@@ -1349,14 +1366,15 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private assignBallCarrier(player: PlayerEntity, now: number): void {
+    const prevPasser = this.lastPasser;
     const completedTeammatePass =
       this.lastPassCountsForCombo &&
-      this.lastPasser !== null &&
-      this.lastPasser !== player &&
-      this.lastPasser.team === player.team;
+      prevPasser !== null &&
+      prevPasser !== player &&
+      prevPasser.team === player.team;
 
-    if (completedTeammatePass) {
-      this.registerCompletedPass(player.team);
+    if (completedTeammatePass && prevPasser) {
+      this.registerCompletedPass(prevPasser, player);
     } else if (this.passComboTeam !== null && this.passComboTeam !== player.team) {
       this.resetPassCombo();
     }
@@ -1512,6 +1530,7 @@ export class MatchScene extends Phaser.Scene {
     this.gkPassScheduledAt = null;
     keeper.setKeeperHoldTimer(null);
     keeper.clearManualPath();
+    this.resetPassCombo();
 
     const targetX = clamp(
       PITCH_CX + (Math.random() - 0.5) * 280,
@@ -1954,9 +1973,16 @@ export class MatchScene extends Phaser.Scene {
 
       const forwardWeight = stance === 'offensive' ? 1.4 : stance === 'defensive' ? 0.35 : 1.1;
       const spaceWeight = stance === 'defensive' ? 1.35 : 0.9;
+      // Incentivo natural a circular hacia compañeros aún no visitados en la cadena de 10 pases únicos
+      const unvisitedBonus =
+        !this.isFuryActive('rival') &&
+        (this.passComboTeam !== 'rival' || !this.passChainParticipants.has(mate.entityId))
+          ? 75
+          : -35;
       const score =
         forwardGain * forwardWeight +
-        Math.min(minBlueToMate, 220) * spaceWeight -
+        Math.min(minBlueToMate, 220) * spaceWeight +
+        unvisitedBonus -
         Math.abs(dist - 205) * 0.2;
       if (score > bestScore) {
         bestScore = score;
@@ -2175,7 +2201,10 @@ export class MatchScene extends Phaser.Scene {
     const userTechType = userRole === 'attacker' ? 'REGATE' : 'BLOQUEO';
     const userPtDiscount = this.getTeamPtDiscount('player');
     const rivalPtDiscount = this.getTeamPtDiscount('rival');
-    const userBonusNote = this.buildMenuBonusNote('player', userRole === 'attacker');
+    const userBonusNote = this.buildMenuBonusNote(
+      'player',
+      userRole === 'attacker' ? 'offense' : 'defense',
+    );
 
     this.duelOverlay.openCommandMenu(
       userEntity.profile,
@@ -2275,8 +2304,8 @@ export class MatchScene extends Phaser.Scene {
   }
 
   private buildFieldDuelOptions(attacker: PlayerEntity, defender: PlayerEntity): DuelOptions {
-    const atkBuff = this.getTeamPowerBuff(attacker.team, true);
-    const defBuff = this.getTeamPowerBuff(defender.team, false);
+    const atkBuff = this.getTeamPowerBuff(attacker.team, 'offense');
+    const defBuff = this.getTeamPowerBuff(defender.team, 'defense');
     return {
       attackerPowerMult: atkBuff.mult,
       defenderPowerMult: defBuff.mult,
@@ -2627,11 +2656,8 @@ export class MatchScene extends Phaser.Scene {
     const winnerEntity = result.winner === 'attacker' ? attacker : defender;
     const loserEntity = result.winner === 'attacker' ? defender : attacker;
 
-    // La posesión cambia únicamente según el resultado del duelo (+ carga de Modo Furia al ganador)
+    // La posesión cambia únicamente según el resultado del duelo
     this.assignBallCarrier(winnerEntity, this.time.now);
-    if (result.reason !== 'AFK_TIMEOUT') {
-      this.addFuryCharge(winnerEntity.team, isNormalDuel ? 14 : 18);
-    }
     loserEntity.clearManualPath();
     if (
       attackerChoice.action === 'SUPERTECNICA' ||
@@ -2960,7 +2986,7 @@ export class MatchScene extends Phaser.Scene {
     }
 
     const playerPtDiscount = this.getTeamPtDiscount('player');
-    const playerShotBonusNote = this.buildMenuBonusNote('player', true);
+    const playerShotBonusNote = this.buildMenuBonusNote('player', 'offense');
 
     this.duelOverlay.openShotMenu(
       shooter.profile,
@@ -3016,7 +3042,7 @@ export class MatchScene extends Phaser.Scene {
                 shooterChoice.isHissatsu && shooterChoice.hissatsu
                   ? shooterChoice.hissatsu.element
                   : shooter.profile.element;
-              const shooterBuff = this.getTeamPowerBuff('player', true);
+              const shooterBuff = this.getTeamPowerBuff('player', 'offense');
               const incomingPower = Math.round(
                 calculateShotPower(
                   shooter.profile,
@@ -3026,7 +3052,7 @@ export class MatchScene extends Phaser.Scene {
                 ) * shooterBuff.mult,
               );
               const rivalPtDiscount = this.getTeamPtDiscount('rival');
-              const rivalBlockBuff = this.getTeamPowerBuff('rival', false);
+              const rivalBlockBuff = this.getTeamPowerBuff('rival', 'defense');
               const aiBlockChoice = chooseAiShotBlockAction(
                 rivalBlocker.profile,
                 shooterChoice.isHissatsu,
@@ -3055,7 +3081,6 @@ export class MatchScene extends Phaser.Scene {
                 );
                 applyShotBlockResourceCosts(rivalBlocker.profile, blockResult);
 
-                this.addFuryCharge('rival', blockResult.blockedCompletely ? 24 : 16);
                 audioManager.triggerCrowdSurge('block');
                 this.topHud?.setStatus(blockResult.summaryText);
                 this.triggerPitchFeedback('block');
@@ -3227,7 +3252,7 @@ export class MatchScene extends Phaser.Scene {
           },
           {
             ptDiscount: playerPtDiscount,
-            bonusNote: this.buildMenuBonusNote('player', false),
+            bonusNote: this.buildMenuBonusNote('player', 'defense'),
             onTimeout: () => {
               this.resolveKeeperAfkGoal(shooter, keeper, shooterChoice);
             },
@@ -3284,7 +3309,7 @@ export class MatchScene extends Phaser.Scene {
                   shooterChoice.isHissatsu && shooterChoice.hissatsu
                     ? shooterChoice.hissatsu.element
                     : shooter.profile.element;
-                const rivalShotBuff = this.getTeamPowerBuff('rival', true);
+                const rivalShotBuff = this.getTeamPowerBuff('rival', 'offense');
                 const incomingPower = Math.round(
                   calculateShotPower(
                     shooter.profile,
@@ -3293,7 +3318,7 @@ export class MatchScene extends Phaser.Scene {
                     shooterChoice.isHissatsu ? shooterChoice.hissatsu : undefined,
                   ) * rivalShotBuff.mult,
                 );
-                const blueBlockBuff = this.getTeamPowerBuff('player', false);
+                const blueBlockBuff = this.getTeamPowerBuff('player', 'defense');
                 const blockResult = resolveShotBlock(
                   blueBlocker.profile,
                   shotElement,
@@ -3316,7 +3341,6 @@ export class MatchScene extends Phaser.Scene {
                   }
                 }
 
-                this.addFuryCharge('player', blockResult.blockedCompletely ? 24 : 16);
                 audioManager.triggerCrowdSurge('block');
                 this.topHud?.updateDuelStats(blueBlocker.profile, shooter.profile, 'BLOQUEO', 'TIRADOR');
                 this.topHud?.setStatus(blockResult.summaryText);
@@ -3352,7 +3376,7 @@ export class MatchScene extends Phaser.Scene {
             },
             {
               ptDiscount: playerPtDiscount,
-              bonusNote: this.buildMenuBonusNote('player', false),
+              bonusNote: this.buildMenuBonusNote('player', 'defense'),
               onTimeout: () => {
                 // Anti-AFK en bloqueo [B]: el tiro pasa sin bloqueo
                 this.topHud?.setStatus('⏱ Tiempo agotado en bloqueo: el disparo pasa directo al portero.');
@@ -3385,7 +3409,6 @@ export class MatchScene extends Phaser.Scene {
 
     this.resetPassCombo();
     this.awayScore += 1;
-    this.addFuryCharge('player', 15);
     this.topHud?.setScore(this.homeScore, this.awayScore);
     this.topHud?.setStatus(
       `⏱ ¡Tiempo agotado en portería! ${keeper.shortName} no reaccionó y ${shooter.playerName} marca gol directo.`,
@@ -3443,8 +3466,8 @@ export class MatchScene extends Phaser.Scene {
     keeper: PlayerEntity,
     baseOptions: ShotDuelOptions,
   ): ShotDuelOptions {
-    const shooterBuff = this.getTeamPowerBuff(shooter.team, true);
-    const keeperBuff = this.getTeamPowerBuff(keeper.team, false);
+    const shooterBuff = this.getTeamPowerBuff(shooter.team, 'offense');
+    const keeperBuff = this.getTeamPowerBuff(keeper.team, 'defense');
     return {
       ...baseOptions,
       shooterPowerMult: shooterBuff.mult,
@@ -3554,16 +3577,13 @@ export class MatchScene extends Phaser.Scene {
     if (result.isGoal) {
       if (isPlayerShooting) {
         this.homeScore += 1;
-        this.addFuryCharge('rival', 15);
       } else {
         this.awayScore += 1;
-        this.addFuryCharge('player', 15);
       }
       this.topHud?.setScore(this.homeScore, this.awayScore);
       audioManager.triggerCrowdSurge('goal');
       this.triggerPitchFeedback('goal');
     } else {
-      this.addFuryCharge(keeper.team, 22);
       audioManager.triggerCrowdSurge('save');
       if (keeperChoice.isHissatsu) {
         this.triggerPitchFeedback('duel');

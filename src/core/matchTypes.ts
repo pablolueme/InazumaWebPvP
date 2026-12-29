@@ -9,20 +9,23 @@ export type MatchDurationMode = 'short' | 'normal';
 export const HALF_DURATION_SECONDS = 150; // 2:30 minutos reales por parte (Normal)
 export const SHORT_HALF_DURATION_SECONDS = 90; // 1:30 minutos reales por parte (Corto)
 
-// Combo de pases en vivo (a partir de ×2: +4% por pase hasta +20%)
-export const PASS_COMBO_STEP_BONUS = 0.04;
-export const PASS_COMBO_MAX_BONUS = 0.2;
+// Cadena de 10 pases únicos (sin repetir jugador) -> Modo Furia (5s) + bonus escalonado
+export const FURY_PASS_TARGET = 10;
+export const PASS_CHAIN_OFFENSE_STEP = 0.005; // +0,5% por pase único en posesión / ataque / tiro
+export const PASS_CHAIN_DEFENSE_STEP = 0.001; // +0,10% por pase único en robo / defensa para nivelar
 
-export function getPassComboBonus(comboCount: number): number {
-  if (comboCount < 2) {
-    return 0;
-  }
-  return Math.min(PASS_COMBO_MAX_BONUS, (comboCount - 1) * PASS_COMBO_STEP_BONUS);
+export function getPassChainOffenseBonus(uniquePasses: number): number {
+  const clamped = Math.max(0, Math.min(FURY_PASS_TARGET, Math.floor(uniquePasses)));
+  return clamped * PASS_CHAIN_OFFENSE_STEP;
 }
 
-// Modo Furia / Tensión de equipo (0–100%, dura 15s)
-export const FURY_MAX = 100;
-export const FURY_DURATION_SEC = 15.0;
+export function getPassChainDefenseBonus(uniquePasses: number): number {
+  const clamped = Math.max(0, Math.min(FURY_PASS_TARGET, Math.floor(uniquePasses)));
+  return clamped * PASS_CHAIN_DEFENSE_STEP;
+}
+
+// Modo Furia: activación automática al completar 10 pases únicos, dura 5s exactos
+export const FURY_DURATION_SEC = 5.0;
 export const FURY_SPEED_BONUS = 0.12;
 export const FURY_PT_DISCOUNT = 0.3;
 export const FURY_POWER_BONUS = 0.12;

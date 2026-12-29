@@ -19,6 +19,7 @@ const menuRootEl = document.getElementById('app-menu-root');
 const matchRootEl = document.getElementById('app-match-root');
 const topScreenEl = document.getElementById('ds-top-screen');
 const fieldControlsEl = document.getElementById('ds-field-controls');
+const furyPanelEl = document.getElementById('ds-fury-panel');
 const duelOverlayEl = document.getElementById('ds-duel-overlay');
 const cutsceneOverlayEl = document.getElementById('ds-cutscene-overlay');
 
@@ -45,6 +46,7 @@ const topHud = new TopScreenHud(
     tactic: 'balanced',
   },
   fieldControlsEl,
+  furyPanelEl,
 );
 
 const duelOverlay = new DuelOverlay(duelOverlayEl);

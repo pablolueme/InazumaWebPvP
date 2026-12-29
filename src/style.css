@@ -27,9 +27,9 @@ body {
   padding: 2vh 2vw;
 }
 
-/* Contenedor principal grande y responsive para PC: 96vh de alto y hasta 1100px de ancho */
+/* Contenedor principal grande y responsive para PC: 96vh de alto y hasta 1240px de ancho (campo + panel lateral Furia) */
 .game-shell {
-  width: min(1100px, 94vw);
+  width: min(1240px, 96vw);
   height: 96vh;
   display: flex;
   flex-direction: column;
@@ -41,6 +41,16 @@ body {
   box-shadow:
     0 24px 60px rgba(0, 0, 0, 0.65),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+/* Fila principal del partido: campo a la izquierda + panel vertical de Furia a la derecha */
+.ds-match-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: row;
+  gap: 8px;
 }
 
 /* Barra superior compacta en una sola fila (se expande solo cuando salta un duelo) */
@@ -735,11 +745,11 @@ body {
   flex-shrink: 0;
 }
 
-/* Marco del campo: ocupa todo el espacio vertical y horizontal restante */
+/* Marco del campo: ocupa todo el espacio restante junto al panel lateral de Furia */
 .ds-field-frame {
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 0;
-  width: 100%;
   position: relative;
   display: flex;
   border: 2px solid #2c4166;
@@ -3354,88 +3364,216 @@ body {
   cursor: pointer;
 }
 
-/* Barra de Tensión / Modo Furia en el marcador superior */
-.hud-fury-meter {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 6px;
-  border-radius: 999px;
-  background: rgba(9, 15, 29, 0.72);
-  border: 1px solid rgba(148, 163, 184, 0.25);
+/* Panel lateral vertical de Furia (derecha del campo; se apila debajo en pantallas estrechas) */
+.ds-fury-panel {
+  flex: 0 0 198px;
+  width: 198px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #101e38 0%, #091224 100%);
+  border: 2px solid #2c4166;
+  overflow-y: auto;
+}
+
+.fury-panel-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+}
+
+.fury-panel-title {
+  font-size: 12px;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  color: #fde047;
+}
+
+.fury-panel-sub {
   font-size: 10px;
-  font-weight: 800;
-  color: #cbd5e1;
-  white-space: nowrap;
+  font-weight: 600;
+  color: #94a3b8;
 }
 
-.hud-fury-track {
-  width: 44px;
-  height: 6px;
-  border-radius: 999px;
+.fury-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border-radius: 9px;
   background: rgba(15, 23, 42, 0.9);
-  overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
-.hud-fury-fill {
-  display: block;
+.fury-card--home {
+  border-left: 3px solid #3b82f6;
+}
+
+.fury-card--away {
+  border-left: 3px solid #ef4444;
+}
+
+.fury-card.is-building {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.fury-card--away.is-building {
+  border-color: rgba(248, 113, 113, 0.55);
+}
+
+.fury-card.is-active {
+  border-color: #facc15;
+  background: linear-gradient(180deg, rgba(124, 45, 18, 0.88) 0%, rgba(30, 27, 75, 0.92) 100%);
+  box-shadow: 0 0 18px rgba(249, 115, 22, 0.55);
+  animation: ie2FuryPulse 800ms ease-in-out infinite;
+}
+
+.fury-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.fury-card-team {
+  font-size: 11px;
+  font-weight: 800;
+  color: #f8fafc;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fury-card-counter {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  color: #fde047;
+}
+
+.fury-bar-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(2, 6, 23, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+
+.fury-bar-fill {
   height: 100%;
   border-radius: 999px;
-  transition: width 120ms ease-out;
+  transition: width 140ms ease-out;
 }
 
-.hud-fury-meter--home .hud-fury-fill {
+.fury-card--home .fury-bar-fill {
   background: linear-gradient(90deg, #38bdf8 0%, #facc15 100%);
 }
 
-.hud-fury-meter--away .hud-fury-fill {
+.fury-card--away .fury-bar-fill {
   background: linear-gradient(90deg, #fb923c 0%, #ef4444 100%);
 }
 
-.hud-fury-meter.is-ready {
-  border-color: #facc15;
-  color: #fef08a;
-  box-shadow: 0 0 10px rgba(250, 204, 21, 0.45);
-  animation: ie2FuryPulse 950ms ease-in-out infinite;
+.fury-card.is-active .fury-bar-fill {
+  background: linear-gradient(90deg, #facc15 0%, #f97316 100%);
 }
 
-.hud-fury-meter.is-active {
-  border-color: #f97316;
-  background: rgba(124, 45, 18, 0.85);
+.fury-bonus-line {
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: #cbd5e1;
+}
+
+.fury-card.is-active .fury-bonus-line {
   color: #fef08a;
-  box-shadow: 0 0 12px rgba(249, 115, 22, 0.65);
+}
+
+.fury-pips {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.fury-pip {
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: rgba(2, 6, 23, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  color: #475569;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.fury-card--home .fury-pip.is-filled {
+  background: rgba(14, 116, 144, 0.85);
+  border-color: #38bdf8;
+  color: #fef9c3;
+}
+
+.fury-card--away .fury-pip.is-filled {
+  background: rgba(153, 27, 27, 0.85);
+  border-color: #f87171;
+  color: #fef2f2;
+}
+
+.fury-card.is-active .fury-pip.is-filled {
+  background: rgba(234, 88, 12, 0.9);
+  border-color: #fde047;
+  color: #fef9c3;
+}
+
+.fury-panel-legend {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  font-size: 10px;
+  font-weight: 600;
+  color: #94a3b8;
 }
 
 @keyframes ie2FuryPulse {
   0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.05); }
+  50% { transform: scale(1.015); }
 }
 
-/* Botón flotante de Modo Furia [F] */
-.field-float-btn--fury {
-  padding: 5px 10px;
-  font-size: 11px;
-  font-weight: 800;
-  border-color: rgba(148, 163, 184, 0.35);
-  color: #94a3b8;
-  background: rgba(15, 23, 42, 0.82);
-}
+@media (max-width: 920px) {
+  .ds-match-stage {
+    flex-direction: column;
+  }
 
-.field-float-btn--fury.is-ready {
-  border-color: #facc15;
-  background: linear-gradient(180deg, #f59e0b 0%, #ea580c 100%);
-  color: #090d16;
-  box-shadow: 0 0 14px rgba(250, 204, 21, 0.65);
-  animation: ie2FuryPulse 850ms ease-in-out infinite;
-}
+  .ds-fury-panel {
+    flex: 0 0 auto;
+    width: 100%;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px;
+  }
 
-.field-float-btn--fury.is-active {
-  border-color: #fef08a;
-  background: linear-gradient(180deg, #dc2626 0%, #ea580c 100%);
-  color: #fef9c3;
-  box-shadow: 0 0 16px rgba(249, 115, 22, 0.75);
-  opacity: 1;
+  .fury-panel-header,
+  .fury-panel-legend {
+    display: none;
+  }
+
+  .fury-card {
+    flex: 1 1 220px;
+  }
 }
 
 /* Badge flotante de Combo de Pases */
