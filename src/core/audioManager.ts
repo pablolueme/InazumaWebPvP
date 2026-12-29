@@ -6,8 +6,10 @@
  *  - Consulta primero `/assets/ie2/audio/manifest.json` para garantizar 0 errores 404
  *    y fallback completamente silencioso si falta el paquete de audio o un archivo.
  *  - Control global de Silencio y Volumen persistido en `localStorage`.
- *  - Canal dedicado para SFX de cinemáticas 3D (`playCutsceneSfx` / `stopCutsceneSfx`),
- *    de modo que al pulsar Saltar / Espacio se corta limpiamente.
+ *  - Reproducción sincronizada por timestamp real (`SEDL` + `act.pkb`) para las 240 cinemáticas 3D:
+ *    * Precarga los buffers antes del frame 0 (`prepareCutsceneSfxTimeline`).
+ *    * Dispara cada evento SE en su frame/segundo exacto (`playCutsceneEvent`), respetando 1× y 1.5×.
+ *    * Corta al instante todas las pistas activas al pulsar Saltar / Espacio (`stopCutsceneSfx`).
  */
 
 export type CoreSfxKey =
@@ -24,9 +26,23 @@ export type CoreSfxKey =
   | 'ui_nav'
   | 'ui_cancel';
 
+export interface CutsceneSfxEvent {
+  /** Instante exacto en segundos desde el inicio de la cinemática (reloj visual 1×) */
+  readonly t: number;
+  /** Ruta relativa bajo `/assets/ie2/audio/` */
+  readonly f: string;
+  /** Ganancia relativa de la secuencia SEDL (0..1, por defecto 1) */
+  readonly v?: number;
+  /** Multiplicador de pitch de la nota SEDL (por defecto 1) */
+  readonly p?: number;
+}
+
 interface AudioManifestJson {
   readonly sfx?: Readonly<Record<string, string>>;
   readonly cutsceneSfx?: Readonly<Record<string, string>>;
+  readonly cutsceneTimelines?: Readonly<
+    Record<string, Readonly<Record<string, readonly CutsceneSfxEvent[]>>>
+  >;
 }
 
 export interface AudioPrefs {
@@ -46,8 +62,10 @@ class AudioManager {
 
   private readonly bufferCache = new Map<string, AudioBuffer | null>();
   private readonly loadingBuffers = new Map<string, Promise<AudioBuffer | null>>();
-  private activeCutsceneSource: AudioBufferSourceNode | null = null;
-  private activeCutsceneGain: GainNode | null = null;
+  private readonly activeCutsceneNodes = new Set<{
+    readonly src: AudioBufferSourceNode;
+    readonly gain: GainNode;
+  }>();
 
   private prefs: AudioPrefs = this.loadPrefs();
   private readonly listeners = new Set<(prefs: AudioPrefs) => void>();
@@ -115,33 +133,132 @@ class AudioManager {
     void this.playSfxAsync(key, gainScale);
   }
 
-  /** Reproduce el SFX 3D asociado a `animBaseId` (cortando cualquier SFX 3D previo). */
+  /**
+   * Resuelve y precarga en paralelo todos los SFX sincronizados (`SEDL` + `act.pkb`)
+   * para `(animBaseId, branch)` antes de renderizar el frame 0 de la cinemática 3D.
+   */
+  public async prepareCutsceneSfxTimeline(
+    animBaseId: number | null | undefined,
+    branch = 'main',
+  ): Promise<readonly CutsceneSfxEvent[]> {
+    if (!animBaseId) {
+      return [];
+    }
+    const manifest = await this.ensureManifest();
+    if (!manifest) {
+      return [];
+    }
+    const branchMap = manifest.cutsceneTimelines?.[String(animBaseId)];
+    const events = branchMap?.[branch] ?? branchMap?.main;
+    if (events && events.length > 0) {
+      if (!this.isMuted()) {
+        const ctx = this.ensureContext();
+        if (ctx) {
+          const uniqueFiles = Array.from(new Set(events.map((e) => e.f)));
+          await Promise.all(uniqueFiles.map((rel) => this.loadBuffer(`${AUDIO_BASE_URL}/${rel}`)));
+        }
+      }
+      return events;
+    }
+
+    // Fallback retrocompatible si el manifest antiguo solo tiene `cutsceneSfx`
+    const legacyRel = manifest.cutsceneSfx?.[String(animBaseId)];
+    if (legacyRel) {
+      if (!this.isMuted() && this.ensureContext()) {
+        await this.loadBuffer(`${AUDIO_BASE_URL}/${legacyRel}`);
+      }
+      return [{ t: 0, f: legacyRel, v: 0.85, p: 1.0 }];
+    }
+    return [];
+  }
+
+  /**
+   * Dispara síncronamente un evento SE ya precargado dentro de la cinemática 3D activa.
+   */
+  public playCutsceneEvent(ev: CutsceneSfxEvent, gainScale = 0.88): void {
+    if (this.isMuted()) {
+      return;
+    }
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || ctx.state !== 'running') {
+      return;
+    }
+    const url = `${AUDIO_BASE_URL}/${ev.f}`;
+    const cached = this.bufferCache.get(url);
+    if (cached) {
+      this.startCutsceneBuffer(ctx, cached, (ev.v ?? 1.0) * gainScale, ev.p ?? 1.0);
+      return;
+    }
+    // Si aún no estaba en caché (p. ej. el usuario desmuteó a mitad), cargarlo en segundo plano
+    void this.loadBuffer(url).then((buf) => {
+      if (buf && !this.isMuted() && this.ctx && this.ctx.state === 'running') {
+        this.startCutsceneBuffer(this.ctx, buf, (ev.v ?? 1.0) * gainScale, ev.p ?? 1.0);
+      }
+    });
+  }
+
+  /** Compatibilidad directa: dispara el primer SFX de `animBaseId`. */
   public playCutsceneSfx(animBaseId: number | null | undefined, gainScale = 0.85): void {
     this.stopCutsceneSfx();
     if (this.isMuted() || !animBaseId) {
       return;
     }
-    void this.playCutsceneSfxAsync(animBaseId, gainScale);
+    void this.prepareCutsceneSfxTimeline(animBaseId, 'main').then((evs) => {
+      if (evs.length > 0 && !this.isMuted()) {
+        this.playCutsceneEvent(evs[0], gainScale);
+      }
+    });
   }
 
-  /** Detiene inmediatamente el SFX de cinemática 3D activo (ej. al pulsar Saltar / Espacio). */
+  /** Detiene inmediatamente TODOS los SFX de cinemática 3D activos (ej. al pulsar Saltar / Espacio). */
   public stopCutsceneSfx(): void {
-    if (this.activeCutsceneSource) {
+    for (const pair of this.activeCutsceneNodes) {
       try {
-        this.activeCutsceneSource.stop();
-        this.activeCutsceneSource.disconnect();
+        pair.src.stop();
+        pair.src.disconnect();
       } catch {
         // already stopped
       }
-      this.activeCutsceneSource = null;
-    }
-    if (this.activeCutsceneGain) {
       try {
-        this.activeCutsceneGain.disconnect();
+        pair.gain.disconnect();
       } catch {
         // ignore
       }
-      this.activeCutsceneGain = null;
+    }
+    this.activeCutsceneNodes.clear();
+  }
+
+  private startCutsceneBuffer(
+    ctx: AudioContext,
+    buf: AudioBuffer,
+    gainValue: number,
+    playbackRate: number,
+  ): void {
+    if (!this.masterGain) {
+      return;
+    }
+    try {
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.playbackRate.value = Math.max(0.5, Math.min(2.0, playbackRate));
+      const g = ctx.createGain();
+      g.gain.value = Math.max(0, Math.min(1.25, gainValue));
+      src.connect(g);
+      g.connect(this.masterGain);
+      const handle = { src, gain: g };
+      this.activeCutsceneNodes.add(handle);
+      src.onended = () => {
+        this.activeCutsceneNodes.delete(handle);
+        try {
+          src.disconnect();
+          g.disconnect();
+        } catch {
+          // ignore
+        }
+      };
+      src.start(0);
+    } catch {
+      // fallback silencioso
     }
   }
 
@@ -167,48 +284,6 @@ class AudioManager {
       src.connect(g);
       g.connect(this.masterGain);
       src.onended = () => {
-        try {
-          src.disconnect();
-          g.disconnect();
-        } catch {
-          // ignore
-        }
-      };
-      src.start(0);
-    } catch {
-      // fallback silencioso
-    }
-  }
-
-  private async playCutsceneSfxAsync(animBaseId: number, gainScale: number): Promise<void> {
-    const manifest = await this.ensureManifest();
-    const rel = manifest?.cutsceneSfx?.[String(animBaseId)];
-    if (!rel || this.isMuted()) {
-      return;
-    }
-    const ctx = this.ensureContext();
-    if (!ctx || !this.masterGain || ctx.state !== 'running') {
-      return;
-    }
-    const buf = await this.loadBuffer(`${AUDIO_BASE_URL}/${rel}`);
-    if (!buf || this.isMuted()) {
-      return;
-    }
-    this.stopCutsceneSfx();
-    try {
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      const g = ctx.createGain();
-      g.gain.value = Math.max(0, Math.min(1.2, gainScale));
-      src.connect(g);
-      g.connect(this.masterGain);
-      this.activeCutsceneSource = src;
-      this.activeCutsceneGain = g;
-      src.onended = () => {
-        if (this.activeCutsceneSource === src) {
-          this.activeCutsceneSource = null;
-          this.activeCutsceneGain = null;
-        }
         try {
           src.disconnect();
           g.disconnect();

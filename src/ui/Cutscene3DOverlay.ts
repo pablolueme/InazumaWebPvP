@@ -1197,23 +1197,30 @@ export class Cutscene3DOverlay {
         };
 
         const texEntries = Object.entries(tracks.effectTextures ?? {});
-        const [assembledActors, actorAnimGltf, ballGltf, loadedEffectsGltf, loadedTexPairs] =
-          await Promise.all([
-            Promise.all(actorsToAssemble.map((a) => assembleActor(a.bodyUrl, a.headUrl))),
-            gltfLoader.loadAsync(`${baseDir}/${tracks.assets.actorAnim}`),
-            tracks.assets.ball
-              ? gltfLoader.loadAsync(`${baseDir}/${tracks.assets.ball}`)
-              : Promise.resolve(null),
-            Promise.all(activeEffectsMeta.map((em) => gltfLoader.loadAsync(`${baseDir}/${em.file}`))),
-            Promise.all(
-              texEntries.map(async ([tname, relPath]): Promise<[string, ThreeNamespace.Texture]> => {
-                const tex = await texLoader.loadAsync(`${baseDir}/${relPath}`);
-                configureNdsTexture(tex);
-                tex.flipY = false;
-                return [tname, tex];
-              }),
-            ),
-          ]);
+        const [
+          assembledActors,
+          actorAnimGltf,
+          ballGltf,
+          loadedEffectsGltf,
+          loadedTexPairs,
+          cutsceneSfxEvents,
+        ] = await Promise.all([
+          Promise.all(actorsToAssemble.map((a) => assembleActor(a.bodyUrl, a.headUrl))),
+          gltfLoader.loadAsync(`${baseDir}/${tracks.assets.actorAnim}`),
+          tracks.assets.ball
+            ? gltfLoader.loadAsync(`${baseDir}/${tracks.assets.ball}`)
+            : Promise.resolve(null),
+          Promise.all(activeEffectsMeta.map((em) => gltfLoader.loadAsync(`${baseDir}/${em.file}`))),
+          Promise.all(
+            texEntries.map(async ([tname, relPath]): Promise<[string, ThreeNamespace.Texture]> => {
+              const tex = await texLoader.loadAsync(`${baseDir}/${relPath}`);
+              configureNdsTexture(tex);
+              tex.flipY = false;
+              return [tname, tex];
+            }),
+          ),
+          audioManager.prepareCutsceneSfxTimeline(targetAnimId, effectiveBranch),
+        ]);
 
         if (finished || !scene || !renderer) {
           // Asegurar limpieza incluso si se saltó durante el await de carga
@@ -1496,8 +1503,10 @@ export class Cutscene3DOverlay {
         const startTs = performance.now();
         let exitTriggered = false;
         let masterAccum = 0;
+        let timelineSecAccum = 0;
+        let nextSfxIdx = 0;
         let lastTickTs = startTs;
-        audioManager.playCutsceneSfx(targetAnimId);
+        audioManager.stopCutsceneSfx();
 
         const tick = (now: number): void => {
           if (finished || !renderer || !scene) {
@@ -1509,7 +1518,18 @@ export class Cutscene3DOverlay {
           const prevCut = findCutForMaster(masterAccum);
           const effectiveFps = prevCut.fps ?? fps;
           masterAccum += dtSec * effectiveFps * playbackSpeed;
+          timelineSecAccum += dtSec * playbackSpeed;
           const masterFloat = masterAccum;
+
+          // Disparar cada SFX SEDL en su timestamp exacto sincronizado al reloj de cinemática (1× / 1.5×)
+          while (
+            nextSfxIdx < cutsceneSfxEvents.length &&
+            cutsceneSfxEvents[nextSfxIdx].t <= timelineSecAccum
+          ) {
+            audioManager.playCutsceneEvent(cutsceneSfxEvents[nextSfxIdx]);
+            nextSfxIdx += 1;
+          }
+
           if (!exitTriggered && masterFloat >= masterTotal - 2.6 && wipeEl) {
             exitTriggered = true;
             wipeEl.classList.remove('is-enter');
