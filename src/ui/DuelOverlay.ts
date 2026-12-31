@@ -25,13 +25,9 @@ import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import type { MatchDurationMode, MatchStatsSnapshot } from '../core/matchTypes';
 import type { RomFormation } from '../data/romDatabase';
 import { renderPixelPortraitHtml } from './TopScreenHud';
+import { ELEMENT_UI_META, renderElementPillHtml, renderMoveTypeBadgeHtml } from './romUiIcons';
 
-const ELEMENT_LABELS: Record<Element, { label: string; cssClass: string }> = {
-  AIRE: { label: 'Aire', cssClass: 'el--aire' },
-  BOSQUE: { label: 'Bosque', cssClass: 'el--bosque' },
-  FUEGO: { label: 'Fuego', cssClass: 'el--fuego' },
-  MONTANA: { label: 'Montaña', cssClass: 'el--montana' },
-};
+const ELEMENT_LABELS = ELEMENT_UI_META;
 
 function escapeHtml(text: string): string {
   return text
@@ -111,7 +107,6 @@ function renderTechButtonHtml(
   opponentElement?: Element,
   ptDiscount = 0,
 ): string {
-  const elMeta = ELEMENT_LABELS[tech.element];
   const displayName = escapeHtml(getHissatsuDisplayName(tech));
   const evoBonus = getHissatsuEvolutionBonus(tech);
   const effectivePower = getEffectiveHissatsuPower(tech);
@@ -133,7 +128,8 @@ function renderTechButtonHtml(
       ${canAfford ? '' : 'disabled'}
     >
       <span class="duel-tech-main">
-        <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+        ${renderElementPillHtml(tech.element)}
+        ${renderMoveTypeBadgeHtml(tech.type)}
         ${renderSpecialTagBadge(tech)}
         <span class="duel-tech-text">
           <span class="duel-tech-name-row">
@@ -333,7 +329,6 @@ export class DuelOverlay {
     const drawerTitle =
       techType === 'REGATE' ? 'Supertécnicas de Regate' : 'Supertécnicas de Bloqueo';
     const rolePrompt = techType === 'REGATE' ? 'Elige regate' : 'Elige defensa';
-    const elMeta = ELEMENT_LABELS[userProfile.element];
     const oppElMeta = ELEMENT_LABELS[opponentProfile.element];
     const bonusHtml = options.bonusNote
       ? `<span class="duel-bonus-pill">${escapeHtml(options.bonusNote)}</span>`
@@ -368,10 +363,10 @@ export class DuelOverlay {
           <div class="duel-actor-info">
             <div class="duel-actor-top">
               <span class="duel-actor-name">${escapeHtml(userProfile.name)}</span>
-              <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+              ${renderElementPillHtml(userProfile.element)}
               ${renderElementAdvantageBadge(userProfile.element, opponentProfile.element)}
               ${bonusHtml}
-              <span class="duel-actor-prompt">${rolePrompt} · vs ${escapeHtml(opponentProfile.shortName)} <span class="hud-element-pill ${oppElMeta.cssClass}">${oppElMeta.label}</span></span>
+              <span class="duel-actor-prompt">${rolePrompt} · vs ${escapeHtml(opponentProfile.shortName)} ${renderElementPillHtml(opponentProfile.element)}</span>
             </div>
             <div class="duel-actor-sub">
               Nv.${userProfile.stats.level} · PE ${userProfile.stats.pe}/${userProfile.stats.maxPe} · PT ${userProfile.stats.pt}/${userProfile.stats.maxPt}
@@ -521,7 +516,7 @@ export class DuelOverlay {
             <div class="duel-actor-info">
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(shooter.shortName)}</span>
-                <span class="hud-element-pill ${ELEMENT_LABELS[shooter.element].cssClass}">${ELEMENT_LABELS[shooter.element].label}</span>
+                ${renderElementPillHtml(shooter.element)}
                 ${renderElementAdvantageBadge(shooter.element, keeper.element, true)}
                 ${bonusHtml}
               </div>
@@ -532,7 +527,7 @@ export class DuelOverlay {
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">
               <div class="duel-actor-top">
-                <span class="hud-element-pill ${ELEMENT_LABELS[keeper.element].cssClass}">${ELEMENT_LABELS[keeper.element].label}</span>
+                ${renderElementPillHtml(keeper.element)}
                 <span class="duel-actor-name">${escapeHtml(keeper.shortName)}</span>
               </div>
               <span class="duel-actor-sub">Def ${keeper.stats.defensa} · POR</span>
@@ -691,7 +686,7 @@ export class DuelOverlay {
             <div class="duel-actor-info">
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(blocker.shortName)} (${blocker.role})</span>
-                <span class="hud-element-pill ${ELEMENT_LABELS[blocker.element].cssClass}">${ELEMENT_LABELS[blocker.element].label}</span>
+                ${renderElementPillHtml(blocker.element)}
                 ${renderElementAdvantageBadge(blocker.element, shotElement, true)}
                 ${bonusHtml}
               </div>
@@ -700,7 +695,7 @@ export class DuelOverlay {
           </div>
           <div class="duel-incoming-shot">
             <span class="duel-incoming-badge duel-incoming-badge--block">🛡️ ¡BLOQUEO DE TIRO!</span>
-            <span class="duel-incoming-name">${incomingLabel} <span class="hud-element-pill ${ELEMENT_LABELS[shotElement].cssClass}">${ELEMENT_LABELS[shotElement].label}</span></span>
+            <span class="duel-incoming-name">${incomingLabel} ${renderElementPillHtml(shotElement)}</span>
           </div>
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">
@@ -906,7 +901,7 @@ export class DuelOverlay {
             <div class="duel-actor-info">
               <div class="duel-actor-top">
                 <span class="duel-actor-name">${escapeHtml(keeper.shortName)} (POR)</span>
-                <span class="hud-element-pill ${ELEMENT_LABELS[keeper.element].cssClass}">${ELEMENT_LABELS[keeper.element].label}</span>
+                ${renderElementPillHtml(keeper.element)}
                 ${renderElementAdvantageBadge(keeper.element, shotElement, true)}
                 ${bonusHtml}
               </div>
@@ -915,7 +910,7 @@ export class DuelOverlay {
           </div>
           <div class="duel-incoming-shot">
             <span class="duel-incoming-badge">¡TIRO RIVAL!</span>
-            <span class="duel-incoming-name">${incomingShotLabel} <span class="hud-element-pill ${ELEMENT_LABELS[shotElement].cssClass}">${ELEMENT_LABELS[shotElement].label}</span></span>
+            <span class="duel-incoming-name">${incomingShotLabel} ${renderElementPillHtml(shotElement)}</span>
           </div>
           <div class="duel-actor-side duel-actor-side--away">
             <div class="duel-actor-info duel-actor-info--right">
@@ -1303,7 +1298,6 @@ export class DuelOverlay {
       listKind: 'starter' | 'bench',
       isSelected: boolean,
     ): string => {
-      const elMeta = ELEMENT_LABELS[profile.element];
       const { stats } = profile;
       const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
       const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
@@ -1320,7 +1314,7 @@ export class DuelOverlay {
             <div class="bench-player-head">
               <span class="bench-role-pill">${profile.role}</span>
               <span class="bench-player-name">${escapeHtml(profile.shortName)}</span>
-              <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+              ${renderElementPillHtml(profile.element)}
               ${tired ? '<span class="hud-tired-pill">Cansado</span>' : ''}
             </div>
             <div class="bench-player-bars">

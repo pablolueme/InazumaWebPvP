@@ -1,6 +1,7 @@
 import { audioManager } from '../core/audioManager';
 import { openAffinitiesModal } from './AffinitiesModal';
-import type { Element, PlayerProfile } from '../core/duelEngine';
+import { renderElementPillHtml } from './romUiIcons';
+import type { PlayerProfile } from '../core/duelEngine';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
 import { formatMatchClock } from '../core/matchTypes';
 import type { MatchHalf, TeamTactic } from '../core/matchTypes';
@@ -99,6 +100,13 @@ export interface TacticalSlowHudState {
   readonly maxCooldownSec: number;
 }
 
+export interface FuryParticipantSlot {
+  readonly entityId: string;
+  readonly name: string;
+  readonly shortName: string;
+  readonly faceUrl?: string;
+}
+
 export interface TeamFuryHudSnapshot {
   readonly uniquePasses: number;
   readonly targetPasses: number;
@@ -106,7 +114,7 @@ export interface TeamFuryHudSnapshot {
   readonly maxSec: number;
   readonly offenseBonusPct: number;
   readonly defenseBonusPct: number;
-  readonly participants: readonly string[];
+  readonly participants: readonly FuryParticipantSlot[];
 }
 
 export interface FuryHudState {
@@ -131,13 +139,6 @@ export interface TopScreenHudState {
   presetId?: PvpPresetId;
   tactic?: TeamTactic;
 }
-
-const ELEMENT_META: Record<Element, { label: string; cssClass: string }> = {
-  AIRE: { label: 'Aire', cssClass: 'el--aire' },
-  BOSQUE: { label: 'Bosque', cssClass: 'el--bosque' },
-  FUEGO: { label: 'Fuego', cssClass: 'el--fuego' },
-  MONTANA: { label: 'Montaña', cssClass: 'el--montana' },
-};
 
 function escapeHtml(text: string): string {
   return text
@@ -234,6 +235,15 @@ export class TopScreenHud {
   private lastSelectedHasLongShot = false;
   private lastLongShotRenderKey = '';
   private lastLongShotFireAt = 0;
+  private readonly furyPipNodes: Record<
+    'home' | 'away',
+    Array<{
+      readonly slot: HTMLElement;
+      readonly img: HTMLImageElement;
+      readonly fallback: HTMLElement;
+      lastKey: string;
+    }>
+  > = { home: [], away: [] };
   private presetChangeHandler: ((presetId: PvpPresetId) => void) | null = null;
   private tacticChangeHandler: ((tactic: TeamTactic) => void) | null = null;
   private centerCamHandler: (() => void) | null = null;
@@ -533,6 +543,8 @@ export class TopScreenHud {
     this.furyAwayBonusEl = this.furyPanelEl?.querySelector<HTMLElement>('[data-role="fury-away-bonus"]') ?? null;
     this.furyHomePipsEl = this.furyPanelEl?.querySelector<HTMLElement>('[data-role="fury-home-pips"]') ?? null;
     this.furyAwayPipsEl = this.furyPanelEl?.querySelector<HTMLElement>('[data-role="fury-away-pips"]') ?? null;
+    this.initFuryPipGrid('home', this.furyHomePipsEl, 10);
+    this.initFuryPipGrid('away', this.furyAwayPipsEl, 10);
     this.homeDuelCardEl = this.requireElement(container, '[data-role="duel-home"]');
     this.awayDuelCardEl = this.requireElement(container, '[data-role="duel-away"]');
     this.selectedStripEl = this.requireElement(container, '[data-role="selected-player"]');
@@ -736,8 +748,52 @@ export class TopScreenHud {
     this.tacticalSlowHandler = handler;
   }
 
+  private initFuryPipGrid(
+    side: 'home' | 'away',
+    container: HTMLElement | null,
+    count: number,
+  ): void {
+    if (!container) return;
+    container.innerHTML = '';
+    const nodes: Array<{
+      readonly slot: HTMLElement;
+      readonly img: HTMLImageElement;
+      readonly fallback: HTMLElement;
+      lastKey: string;
+    }> = [];
+    for (let i = 0; i < count; i++) {
+      const slot = document.createElement('span');
+      slot.className = 'fury-pip';
+      slot.title = `Pase único #${i + 1}`;
+
+      const img = document.createElement('img');
+      img.className = 'fury-pip-face';
+      img.width = 30;
+      img.height = 30;
+      img.decoding = 'async';
+      img.alt = '';
+      img.hidden = true;
+
+      const fallback = document.createElement('span');
+      fallback.className = 'fury-pip-fallback';
+      fallback.textContent = String(i + 1);
+
+      img.addEventListener('error', () => {
+        img.hidden = true;
+        fallback.hidden = false;
+      });
+
+      slot.appendChild(img);
+      slot.appendChild(fallback);
+      container.appendChild(slot);
+      nodes.push({ slot, img, fallback, lastKey: '' });
+    }
+    this.furyPipNodes[side] = nodes;
+  }
+
   public setFuryState(state: FuryHudState): void {
     const updateSide = (
+      side: 'home' | 'away',
       snap: TeamFuryHudSnapshot,
       cardEl: HTMLElement | null,
       counterEl: HTMLElement | null,
@@ -761,22 +817,55 @@ export class TopScreenHud {
         ? `ACTIVA · -30% PT · +12% Pot/Vel`
         : `Ataq +${snap.offenseBonusPct.toFixed(1)}% · Robo +${snap.defenseBonusPct.toFixed(1)}%`;
 
-      // 10 nodos discretos indicando los jugadores únicos que han tocado el balón en la cadena
+      // Actualizar de forma incremental la rejilla 5x2 de retratos 2D sin recrear el DOM por frame
       const totalPips = Math.max(1, snap.targetPasses);
-      const pipsHtml: string[] = [];
-      for (let i = 0; i < totalPips; i++) {
-        const filled = isActive || i < snap.uniquePasses;
-        const tag = snap.participants[i] ?? '';
-        pipsHtml.push(
-          `<span class="fury-pip ${filled ? 'is-filled' : ''}" title="${
-            tag ? escapeHtml(tag) : `Pase único #${i + 1}`
-          }">${filled && tag ? escapeHtml(tag.slice(0, 2).toUpperCase()) : i + 1}</span>`,
-        );
+      if (this.furyPipNodes[side].length !== totalPips) {
+        this.initFuryPipGrid(side, pipsEl, totalPips);
       }
-      pipsEl.innerHTML = pipsHtml.join('');
+      const nodes = this.furyPipNodes[side];
+      for (let i = 0; i < totalPips; i++) {
+        const node = nodes[i];
+        if (!node) continue;
+        const filled = isActive || i < snap.uniquePasses;
+        const participant = snap.participants[i];
+        const nextKey = `${filled ? 1 : 0}|${participant?.entityId ?? ''}|${participant?.faceUrl ?? ''}|${participant?.shortName ?? ''}`;
+        if (nextKey === node.lastKey) {
+          continue;
+        }
+        node.lastKey = nextKey;
+        node.slot.classList.toggle('is-filled', filled);
+
+        if (filled && participant) {
+          const displayLabel =
+            participant.shortName && participant.name && participant.shortName !== participant.name
+              ? `${participant.shortName} (${participant.name})`
+              : participant.name || participant.shortName;
+          node.slot.title = displayLabel;
+          const initials = (participant.shortName || participant.name).slice(0, 2).toUpperCase();
+          node.fallback.textContent = initials;
+          if (participant.faceUrl) {
+            node.img.src = participant.faceUrl;
+            node.img.alt = participant.shortName;
+            node.img.hidden = false;
+            node.fallback.hidden = true;
+          } else {
+            node.img.hidden = true;
+            node.img.removeAttribute('src');
+            node.fallback.hidden = false;
+          }
+        } else {
+          node.slot.title = `Pase único #${i + 1}`;
+          node.img.hidden = true;
+          node.img.removeAttribute('src');
+          node.img.alt = '';
+          node.fallback.textContent = String(i + 1);
+          node.fallback.hidden = false;
+        }
+      }
     };
 
     updateSide(
+      'home',
       state.home,
       this.furyHomeCardEl,
       this.furyHomeCounterEl,
@@ -785,6 +874,7 @@ export class TopScreenHud {
       this.furyHomePipsEl,
     );
     updateSide(
+      'away',
       state.away,
       this.furyAwayCardEl,
       this.furyAwayCounterEl,
@@ -1040,7 +1130,6 @@ export class TopScreenHud {
 
     this.lastSelectedProfileId = profile.id;
     this.lastSelectedHasLongShot = hasLongShot;
-    const elementMeta = ELEMENT_META[profile.element];
 
     this.selectedStripEl.innerHTML = `
       ${renderPixelPortraitHtml(profile, 48, 'hud-selected-portrait')}
@@ -1048,7 +1137,7 @@ export class TopScreenHud {
         <div class="hud-selected-head">
           <span class="hud-selected-name">${escapeHtml(profile.shortName)}</span>
           <span class="hud-level-pill">Nv.${stats.level}</span>
-          <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
+          ${renderElementPillHtml(profile.element)}
           <span class="hud-role-tag">${profile.role}</span>
           ${hasLongShot ? '<span class="tech-flag-badge tech-flag-badge--long" title="Tiene Tiro Lejano [L]">L</span>' : ''}
           <span class="hud-tired-pill" data-role="sel-tired" ${isTired ? '' : 'hidden'}>Cansado</span>
@@ -1154,7 +1243,6 @@ export class TopScreenHud {
     side: 'home' | 'away',
   ): string {
     const { stats } = profile;
-    const elementMeta = ELEMENT_META[profile.element];
     const pePct = stats.maxPe > 0 ? Math.round((stats.pe / stats.maxPe) * 100) : 0;
     const ptPct = stats.maxPt > 0 ? Math.round((stats.pt / stats.maxPt) * 100) : 0;
     const portraitHtml = renderPixelPortraitHtml(
@@ -1171,7 +1259,7 @@ export class TopScreenHud {
             <span class="hud-fighter-name">${escapeHtml(profile.name)}</span>
             <span class="hud-fighter-meta">
               <span class="hud-level-pill">Nv. ${stats.level}</span>
-              <span class="hud-element-pill ${elementMeta.cssClass}">${elementMeta.label}</span>
+              ${renderElementPillHtml(profile.element)}
               <span class="hud-role-tag">${escapeHtml(roleTag)}</span>
             </span>
           </div>

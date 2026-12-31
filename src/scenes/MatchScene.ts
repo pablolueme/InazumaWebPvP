@@ -89,6 +89,7 @@ import type {
   CutsceneBackgroundMode,
   CutsceneFrequencyMode,
   CutsceneSpeedMode,
+  FuryParticipantSlot,
   TopScreenHud,
 } from '../ui/TopScreenHud';
 import { PlayerEntity } from './PlayerEntity';
@@ -215,6 +216,7 @@ export class MatchScene extends Phaser.Scene {
   private cameraPanLastScreen: Vec2 = { x: 0, y: 0 };
 
   private pathGraphics!: Phaser.GameObjects.Graphics;
+  private activePassMarkerGraphics!: Phaser.GameObjects.Graphics;
   private passAimGraphics!: Phaser.GameObjects.Graphics;
   private shotConeGraphics!: Phaser.GameObjects.Graphics;
   private shotTrailGraphics!: Phaser.GameObjects.Graphics;
@@ -226,7 +228,15 @@ export class MatchScene extends Phaser.Scene {
   private passComboTeam: TeamId | null = null;
   private passComboCount = 0;
   private passChainParticipants = new Set<string>();
-  private passChainTags: string[] = [];
+  private passChainEntries: FuryParticipantSlot[] = [];
+  private activePassTarget: {
+    readonly point: Vec2;
+    readonly team: TeamId;
+    readonly receiver: PlayerEntity | null;
+    readonly launchedAt: number;
+    readonly isSnapped: boolean;
+  } | null = null;
+  private activePassHighlightedReceiver: PlayerEntity | null = null;
   private furyActiveRemainingSec: Record<TeamId, number> = { player: 0, rival: 0 };
   private responsiveBaseZoom = BASE_CAMERA_ZOOM;
   private currentCameraZoom = BASE_CAMERA_ZOOM;
@@ -338,9 +348,12 @@ export class MatchScene extends Phaser.Scene {
       this.dustPool.push({ sprite: puff, vx: 0, vy: 0, life: 0, maxLife: 0.35, active: false });
     }
 
-    // 2. Capas gráficas para rutas amarillas, apuntado de pase y cono azul de bloqueo de tiro
+    // 2. Capas gráficas para rutas amarillas, marca X de pase en vuelo, apuntado y cono de bloqueo
     this.pathGraphics = this.add.graphics();
     this.pathGraphics.setDepth(10);
+
+    this.activePassMarkerGraphics = this.add.graphics();
+    this.activePassMarkerGraphics.setDepth(11);
 
     this.passAimGraphics = this.add.graphics();
     this.passAimGraphics.setDepth(12);
@@ -571,6 +584,7 @@ export class MatchScene extends Phaser.Scene {
     this.duelOverlay?.close();
     this.topHud?.hideDuel();
     this.pathGraphics?.clear();
+    this.clearActivePassTarget();
     this.passAimGraphics?.clear();
     this.shotConeGraphics?.clear();
     this.shotTrailGraphics?.clear();
@@ -783,6 +797,7 @@ export class MatchScene extends Phaser.Scene {
     this.dragCandidatePlayer = null;
     this.draftPath = [];
     this.pathGraphics.clear();
+    this.clearActivePassTarget();
     this.passAimGraphics.clear();
     this.shotConeGraphics.clear();
     this.ball.setPosition(PITCH_CX, PITCH_CY);
@@ -922,7 +937,7 @@ export class MatchScene extends Phaser.Scene {
     const buildSnap = (team: TeamId) => {
       const activeSec = this.furyActiveRemainingSec[team];
       const uniquePasses = this.getActiveUniquePassCount(team);
-      const participants = this.passComboTeam === team ? this.passChainTags : [];
+      const participants = this.passComboTeam === team ? this.passChainEntries : [];
       return {
         uniquePasses,
         targetPasses: FURY_PASS_TARGET,
@@ -944,7 +959,7 @@ export class MatchScene extends Phaser.Scene {
     this.passComboCount = 0;
     this.passComboTeam = null;
     this.passChainParticipants.clear();
-    this.passChainTags = [];
+    this.passChainEntries = [];
     this.ballTrailPoints = [];
     this.ballTrailGraphics?.clear();
     this.comboFloatBadge?.setVisible(false);
@@ -963,7 +978,7 @@ export class MatchScene extends Phaser.Scene {
       this.passComboTeam = team;
       this.passComboCount = 0;
       this.passChainParticipants.clear();
-      this.passChainTags = [];
+      this.passChainEntries = [];
     }
 
     // Marcar al pasador inicial para bloquear paredes repetidas (A -> B -> A)
@@ -977,7 +992,12 @@ export class MatchScene extends Phaser.Scene {
     }
 
     this.passChainParticipants.add(receiver.entityId);
-    this.passChainTags.push(receiver.shortName);
+    this.passChainEntries.push({
+      entityId: receiver.entityId,
+      name: receiver.playerName,
+      shortName: receiver.shortName,
+      faceUrl: receiver.profile.faceUrl,
+    });
     this.passComboCount = Math.min(FURY_PASS_TARGET, this.passComboCount + 1);
     this.matchStats[team].bestPassStreak = Math.max(
       this.matchStats[team].bestPassStreak,
@@ -1317,8 +1337,9 @@ export class MatchScene extends Phaser.Scene {
     // Cámara sigue suavemente y de forma continua al balón/portador salvo en modo Libre (+ énfasis sutil en área)
     this.updateCameraFollow(rawDeltaSeconds, now);
 
-    // Redibujar rutas amarillas animadas, estela de combo, guía de pase en hover y radar 11v11
+    // Redibujar rutas amarillas animadas, marca X de pase en vuelo, estela de combo, guía de pase en hover y radar 11v11
     this.renderRouteLines();
+    this.renderActivePassMarker(now, blueLooseBallChaser);
     this.renderBallComboTrail();
     this.renderPassAimLine(now);
 
@@ -1460,6 +1481,7 @@ export class MatchScene extends Phaser.Scene {
     }
 
     this.ballCarrier = player;
+    this.clearActivePassTarget();
     this.ballVx = 0;
     this.ballVy = 0;
     this.setBallHeight(0);
@@ -4444,6 +4466,7 @@ export class MatchScene extends Phaser.Scene {
     this.blueKeeper?.setKeeperHoldTimer(null);
     this.redKeeper?.setKeeperHoldTimer(null);
     this.resetPassCombo();
+    this.clearActivePassTarget();
     this.ball.setPosition(PITCH_CX, PITCH_CY);
 
     if (kickoffTeam === 'rival' && redKicker) {
@@ -4473,6 +4496,7 @@ export class MatchScene extends Phaser.Scene {
     this.draftPath = [];
     this.routeDragLength = 0;
     this.pathGraphics.clear();
+    this.clearActivePassTarget();
     this.passAimGraphics.clear();
     this.isFreeCameraDragging = false;
     this.topHud?.setLongShotButton(false);
@@ -4936,11 +4960,137 @@ export class MatchScene extends Phaser.Scene {
     this.syncLongShotHudState();
 
     const landingPoint: Vec2 = {
-      x: this.ball.x + dirX * effectiveDist,
-      y: this.ball.y + dirY * effectiveDist,
+      x: clamp(this.ball.x + dirX * effectiveDist, PLAYABLE_BOUNDS.minX, PLAYABLE_BOUNDS.maxX),
+      y: clamp(this.ball.y + dirY * effectiveDist, PLAYABLE_BOUNDS.minY, PLAYABLE_BOUNDS.maxY),
     };
     const withinRange = rawDist <= maxRange;
+    this.setActivePassTarget({
+      point: landingPoint,
+      team: passer.team,
+      receiver,
+      launchedAt: now,
+      isSnapped: snappedToTeammate && withinRange,
+    });
     this.spawnPassTargetEffect(landingPoint, snappedToTeammate && withinRange, withinRange);
+  }
+
+  private setActivePassTarget(target: {
+    readonly point: Vec2;
+    readonly team: TeamId;
+    readonly receiver: PlayerEntity | null;
+    readonly launchedAt: number;
+    readonly isSnapped: boolean;
+  }): void {
+    this.clearActivePassTarget();
+    this.activePassTarget = target;
+    if (target.receiver && target.team === 'player') {
+      this.activePassHighlightedReceiver = target.receiver;
+      target.receiver.setPassTargetHighlight(true);
+    }
+  }
+
+  private clearActivePassTarget(): void {
+    this.activePassTarget = null;
+    if (this.activePassHighlightedReceiver) {
+      if (this.activePassHighlightedReceiver !== this.hoveredPassReceiver) {
+        this.activePassHighlightedReceiver.setPassTargetHighlight(false);
+      }
+      this.activePassHighlightedReceiver = null;
+    }
+    this.activePassMarkerGraphics?.clear();
+  }
+
+  private renderActivePassMarker(now: number, blueChaser: PlayerEntity | null): void {
+    this.activePassMarkerGraphics.clear();
+    const target = this.activePassTarget;
+    if (!target || this.isDuelActive || this.ballCarrier !== null) {
+      if (target) {
+        this.clearActivePassTarget();
+      }
+      return;
+    }
+
+    const trackedReceiver =
+      target.receiver && !target.receiver.isStunned(now) ? target.receiver : null;
+    const tx = trackedReceiver ? trackedReceiver.x : target.point.x;
+    const ty = trackedReceiver ? trackedReceiver.y + 10 : target.point.y;
+
+    const isPlayerPass = target.team === 'player';
+    const lineColor = isPlayerPass ? (target.isSnapped ? 0x38bdf8 : 0x7dd3fc) : 0xfb923c;
+    const xColor = isPlayerPass ? (target.isSnapped ? 0xfacc15 : 0x38bdf8) : 0xfb923c;
+
+    // 1. Línea/guía discontinua sutil desde el balón hacia el punto de recepción
+    const dx = tx - this.ball.x;
+    const dy = ty - this.ball.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 18) {
+      const dashLen = 9;
+      const gapLen = 8;
+      const step = dashLen + gapLen;
+      const phase = ((now - target.launchedAt) * 0.055) % step;
+      this.activePassMarkerGraphics.lineStyle(2, lineColor, isPlayerPass ? 0.52 : 0.36);
+      for (let d = phase; d < dist - 10; d += step) {
+        const dEnd = Math.min(dist - 10, d + dashLen);
+        const t0 = d / dist;
+        const t1 = dEnd / dist;
+        this.activePassMarkerGraphics.beginPath();
+        this.activePassMarkerGraphics.moveTo(this.ball.x + dx * t0, this.ball.y + dy * t0);
+        this.activePassMarkerGraphics.lineTo(this.ball.x + dx * t1, this.ball.y + dy * t1);
+        this.activePassMarkerGraphics.strokePath();
+      }
+    }
+
+    // 2. Marca X nítida pulsando suavemente en el césped en el punto de recepción
+    const pulse = 0.88 + 0.14 * Math.sin((now - target.launchedAt) * 0.013);
+    const arm = 10.5 * pulse;
+
+    this.activePassMarkerGraphics.lineStyle(1.8, xColor, 0.52);
+    this.activePassMarkerGraphics.strokeEllipse(tx, ty, 32 * pulse, 15 * pulse);
+
+    // Contorno oscuro para máxima legibilidad sobre el césped
+    this.activePassMarkerGraphics.lineStyle(5.2, 0x090d16, 0.78);
+    this.activePassMarkerGraphics.beginPath();
+    this.activePassMarkerGraphics.moveTo(tx - arm, ty - arm * 0.78);
+    this.activePassMarkerGraphics.lineTo(tx + arm, ty + arm * 0.78);
+    this.activePassMarkerGraphics.moveTo(tx + arm, ty - arm * 0.78);
+    this.activePassMarkerGraphics.lineTo(tx - arm, ty + arm * 0.78);
+    this.activePassMarkerGraphics.strokePath();
+
+    // Cruz X luminosa interior
+    this.activePassMarkerGraphics.lineStyle(2.6, xColor, 0.96);
+    this.activePassMarkerGraphics.beginPath();
+    this.activePassMarkerGraphics.moveTo(tx - arm, ty - arm * 0.78);
+    this.activePassMarkerGraphics.lineTo(tx + arm, ty + arm * 0.78);
+    this.activePassMarkerGraphics.moveTo(tx + arm, ty - arm * 0.78);
+    this.activePassMarkerGraphics.lineTo(tx - arm, ty + arm * 0.78);
+    this.activePassMarkerGraphics.strokePath();
+
+    // 3. Indicador discreto de quién está seleccionado para recibir el pase (sin solapar con flecha de selección ni 6s POR)
+    const receiverIndicator = isPlayerPass ? trackedReceiver ?? blueChaser : null;
+    if (receiverIndicator && receiverIndicator.role !== 'POR' && !receiverIndicator.isStunned(now)) {
+      if (this.activePassHighlightedReceiver !== receiverIndicator) {
+        if (
+          this.activePassHighlightedReceiver &&
+          this.activePassHighlightedReceiver !== this.hoveredPassReceiver
+        ) {
+          this.activePassHighlightedReceiver.setPassTargetHighlight(false);
+        }
+        this.activePassHighlightedReceiver = receiverIndicator;
+        receiverIndicator.setPassTargetHighlight(true);
+      }
+      const rx = receiverIndicator.x;
+      const bob = Math.sin((now - target.launchedAt) * 0.011) * 2.5;
+      const ry = receiverIndicator.y - (receiverIndicator.getSelected() ? 42 : 30) + bob;
+      this.activePassMarkerGraphics.fillStyle(0x38bdf8, 0.95);
+      this.activePassMarkerGraphics.lineStyle(1.6, 0x082f49, 0.95);
+      this.activePassMarkerGraphics.beginPath();
+      this.activePassMarkerGraphics.moveTo(rx, ry + 6);
+      this.activePassMarkerGraphics.lineTo(rx - 5, ry - 2);
+      this.activePassMarkerGraphics.lineTo(rx + 5, ry - 2);
+      this.activePassMarkerGraphics.closePath();
+      this.activePassMarkerGraphics.fillPath();
+      this.activePassMarkerGraphics.strokePath();
+    }
   }
 
   private spawnPassTargetEffect(
@@ -5020,7 +5170,9 @@ export class MatchScene extends Phaser.Scene {
     }
 
     if (this.hoveredPassReceiver !== nextHoverReceiver) {
-      this.hoveredPassReceiver?.setPassTargetHighlight(false);
+      if (this.hoveredPassReceiver && this.hoveredPassReceiver !== this.activePassHighlightedReceiver) {
+        this.hoveredPassReceiver.setPassTargetHighlight(false);
+      }
       nextHoverReceiver?.setPassTargetHighlight(true);
       this.hoveredPassReceiver = nextHoverReceiver;
     }
@@ -5145,6 +5297,7 @@ export class MatchScene extends Phaser.Scene {
           this.ballVy = 0;
           this.setBallHeight(0);
           this.passArcPeakHeight = 0;
+          this.clearActivePassTarget();
         }
       }
 

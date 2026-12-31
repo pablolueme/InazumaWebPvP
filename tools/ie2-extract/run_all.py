@@ -26,6 +26,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from extract_db import run_extract_db  # noqa: E402
 from extract_faces import run_extract_faces  # noqa: E402
 from extract_sprites import run_extract_sprites  # noqa: E402
+from extract_ui import run_extract_ui  # noqa: E402
 
 DEFAULT_ROM_DIR = r"C:\Users\pablo\Downloads\allina\root\data_iz"
 
@@ -46,9 +47,9 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--only",
-        choices=["all", "db", "faces", "sprites"],
+        choices=["all", "db", "faces", "sprites", "ui"],
         default="all",
-        help="Etapa a ejecutar: 'db' (JSON), 'faces' (retratos PNG), 'sprites' (chibis PNG+JSON) o 'all'.",
+        help="Etapa a ejecutar: 'db' (JSON), 'faces' (retratos PNG), 'sprites' (chibis PNG+JSON), 'ui' (iconos/escudos PNG) o 'all'.",
     )
     parser.add_argument(
         "--face-ids",
@@ -133,6 +134,14 @@ def main() -> int:
             school_id=args.sprite_school,
             extract_all=sprite_extract_all,
             kits=sprite_kits,
+        )
+
+    if args.only in ("all", "ui"):
+        print("\n[Fase 4] Extrayendo iconos de UI y escudos de equipos (pic2d/) a PNG...")
+        run_extract_ui(
+            rom_dir,
+            out_dir / "assets" / "ie2" / "ui",
+            players_json_path=players_json,
         )
 
     print("\nExtracción finalizada correctamente.")

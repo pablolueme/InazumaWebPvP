@@ -255,8 +255,8 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
     this.stunIndicator.add([starA, starB, starC]);
     this.stunIndicator.setVisible(false);
 
-    // Barra y contador compacto anti-camping sobre el portero (6s máx. reteniendo balón)
-    this.keeperTimerContainer = scene.add.container(0, headTopY - 20);
+    // Barra y contador compacto anti-camping sobre el portero (6s máx. reteniendo balón, separado de la flecha amarilla)
+    this.keeperTimerContainer = scene.add.container(0, headTopY - 25);
     this.keeperTimerBar = scene.add.graphics();
     this.keeperTimerText = scene.add
       .text(0, -10, '6.0s', {

@@ -1,6 +1,7 @@
 import { audioManager } from '../core/audioManager';
 import { getElementAdvantage, getElementMultiplier } from '../core/duelEngine';
 import type { Element } from '../core/duelEngine';
+import { renderElementIconHtml, renderElementPillHtml } from './romUiIcons';
 
 interface ElementVisualMeta {
   readonly id: Element;
@@ -24,7 +25,7 @@ function buildMatrixHtml(): string {
   const headerCells = ELEMENTS_ORDER.map(
     (col) => `
       <th scope="col">
-        <span class="hud-element-pill ${col.cssClass}">${col.icon} ${col.label}</span>
+        ${renderElementPillHtml(col.id)}
       </th>
     `,
   ).join('');
@@ -45,7 +46,7 @@ function buildMatrixHtml(): string {
     return `
       <tr>
         <th scope="row">
-          <span class="hud-element-pill ${row.cssClass}">${row.icon} ${row.label}</span>
+          ${renderElementPillHtml(row.id)}
         </th>
         ${cells}
       </tr>
@@ -127,19 +128,19 @@ export function openAffinitiesModal(): void {
             </svg>
 
             <div class="aff-node aff-node--top el--aire">
-              <strong>🌪️ Aire</strong>
+              <strong>${renderElementIconHtml('AIRE', 16)} Aire</strong>
               <span>Vence a Montaña</span>
             </div>
             <div class="aff-node aff-node--right el--montana">
-              <strong>⛰️ Montaña</strong>
+              <strong>${renderElementIconHtml('MONTANA', 16)} Montaña</strong>
               <span>Vence a Fuego</span>
             </div>
             <div class="aff-node aff-node--bottom el--fuego">
-              <strong>🔥 Fuego</strong>
+              <strong>${renderElementIconHtml('FUEGO', 16)} Fuego</strong>
               <span>Vence a Bosque</span>
             </div>
             <div class="aff-node aff-node--left el--bosque">
-              <strong>🌿 Bosque</strong>
+              <strong>${renderElementIconHtml('BOSQUE', 16)} Bosque</strong>
               <span>Vence a Aire</span>
             </div>
             <div class="aff-center-badge">

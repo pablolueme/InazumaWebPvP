@@ -15,6 +15,11 @@ import type { AccountStore, TrainableStatKey, UserAccountProfile } from '../core
 import { audioManager } from '../core/audioManager';
 import { openAffinitiesModal } from './AffinitiesModal';
 import {
+  renderElementPillHtml,
+  renderMoveTypeBadgeHtml,
+  renderTeamEmblemHtml,
+} from './romUiIcons';
+import {
   loadMatchDurationMode,
   saveMatchDurationMode,
 } from '../core/matchTypes';
@@ -37,13 +42,6 @@ import type {
 } from '../data/romDatabase';
 
 type MenuTab = 'play' | 'squads' | 'hissatsu' | 'training';
-
-const ELEMENT_META: Record<Element, { label: string; cssClass: string }> = {
-  AIRE: { label: 'Aire', cssClass: 'el--aire' },
-  BOSQUE: { label: 'Bosque', cssClass: 'el--bosque' },
-  FUEGO: { label: 'Fuego', cssClass: 'el--fuego' },
-  MONTANA: { label: 'Montaña', cssClass: 'el--montana' },
-};
 
 function escapeHtml(text: string): string {
   return text
@@ -468,11 +466,12 @@ export class AppShell {
         return '';
       }
       const isSel = this.selectedSlot?.kind === kind && this.selectedSlot?.index === index;
-      const elMeta = ELEMENT_META[pl.element];
       const spriteOk = hasSprite(pl.romId);
       const roleLabel = slotRole ?? pl.role;
       const disp = formatRomPlayerDisplayName(pl);
+      const primaryTeamId = pl.teamIds?.[0];
       const teamLabel = pl.teamNames?.[0] ?? (pl.schoolName || '');
+      const teamEmblem = renderTeamEmblemHtml(primaryTeamId, teamLabel, 15);
 
       return `
         <button
@@ -487,8 +486,8 @@ export class AppShell {
               <span class="bench-role-pill">${roleLabel}</span>
               <span class="squad-slot-name">${escapeHtml(disp.primary)}</span>
               ${disp.subtitle ? `<span class="squad-slot-fullname">(${escapeHtml(disp.subtitle)})</span>` : ''}
-              <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
-              ${teamLabel ? `<span class="squad-team-pill">${escapeHtml(teamLabel)}</span>` : ''}
+              ${renderElementPillHtml(pl.element)}
+              ${teamLabel ? `<span class="squad-team-pill">${teamEmblem}${escapeHtml(teamLabel)}</span>` : ''}
             </div>
             <div class="squad-slot-sub">
               Cap ${pl.statCap} · Lib. ${pl.freedom} · ${
@@ -565,6 +564,11 @@ export class AppShell {
     const otrosTeams = db.teams.filter((t) => t.group === 'otros');
     const renderTeamOption = (t: { id: number; name: string; playerCount: number }): string =>
       `<option value="${t.id}" ${this.filterTeamId === t.id ? 'selected' : ''}>${escapeHtml(t.name)} (${t.playerCount})</option>`;
+    const activeFilterTeam =
+      typeof this.filterTeamId === 'number' ? db.teamsById.get(this.filterTeamId) : undefined;
+    const activeTeamEmblem = activeFilterTeam
+      ? renderTeamEmblemHtml(activeFilterTeam.id, activeFilterTeam.name, 22, 'team-filter-emblem')
+      : '';
 
     const missingSpriteIds = [...squad.starterRomIds, ...squad.benchRomIds].filter(
       (id) => !hasSprite(id),
@@ -652,24 +656,27 @@ export class AppShell {
                 placeholder="Buscar nombre o mote (Torch, Gazelle, Xene...)"
                 value="${escapeHtml(this.searchQuery)}"
               />
-              <select class="menu-select" data-role="player-team-filter" aria-label="Filtrar por equipo">
-                <option value="ALL" ${this.filterTeamId === 'ALL' ? 'selected' : ''}>Todos los equipos (${db.players.length})</option>
-                ${
-                  historiaTeams.length > 0
-                    ? `<optgroup label="Historia y Colegios">${historiaTeams.map(renderTeamOption).join('')}</optgroup>`
-                    : ''
-                }
-                ${
-                  aliusTeams.length > 0
-                    ? `<optgroup label="Academia Alius">${aliusTeams.map(renderTeamOption).join('')}</optgroup>`
-                    : ''
-                }
-                ${
-                  otrosTeams.length > 0
-                    ? `<optgroup label="Otros / Fichajes">${otrosTeams.map(renderTeamOption).join('')}</optgroup>`
-                    : ''
-                }
-              </select>
+              <div class="picker-team-wrap">
+                ${activeTeamEmblem}
+                <select class="menu-select" data-role="player-team-filter" aria-label="Filtrar por equipo">
+                  <option value="ALL" ${this.filterTeamId === 'ALL' ? 'selected' : ''}>Todos los equipos (${db.players.length})</option>
+                  ${
+                    historiaTeams.length > 0
+                      ? `<optgroup label="Historia y Colegios">${historiaTeams.map(renderTeamOption).join('')}</optgroup>`
+                      : ''
+                  }
+                  ${
+                    aliusTeams.length > 0
+                      ? `<optgroup label="Academia Alius">${aliusTeams.map(renderTeamOption).join('')}</optgroup>`
+                      : ''
+                  }
+                  ${
+                    otrosTeams.length > 0
+                      ? `<optgroup label="Otros / Fichajes">${otrosTeams.map(renderTeamOption).join('')}</optgroup>`
+                      : ''
+                  }
+                </select>
+              </div>
               <select class="menu-select" data-role="player-role-filter" aria-label="Filtrar por posición">
                 <option value="ALL" ${this.filterRole === 'ALL' ? 'selected' : ''}>Todas pos.</option>
                 <option value="POR" ${this.filterRole === 'POR' ? 'selected' : ''}>POR</option>
@@ -689,9 +696,10 @@ export class AppShell {
             <div class="picker-results">
               ${visiblePlayers
                 .map((p) => {
-                  const elMeta = ELEMENT_META[p.element];
                   const disp = formatRomPlayerDisplayName(p);
+                  const primaryTeamId = p.teamIds?.[0];
                   const teamText = (p.teamNames ?? []).filter(Boolean).join(' · ') || p.schoolName;
+                  const teamEmblem = renderTeamEmblemHtml(primaryTeamId, teamText, 15);
                   const inSquad =
                     squad.starterRomIds.includes(p.romId) || squad.benchRomIds.includes(p.romId);
                   return `
@@ -707,8 +715,8 @@ export class AppShell {
                           <span class="bench-role-pill">${p.role}</span>
                           <span class="squad-slot-name">${escapeHtml(disp.primary)}</span>
                           ${disp.subtitle ? `<span class="squad-slot-fullname">(${escapeHtml(disp.subtitle)})</span>` : ''}
-                          <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
-                          ${teamText ? `<span class="squad-team-pill">${escapeHtml(teamText)}</span>` : ''}
+                          ${renderElementPillHtml(p.element)}
+                          ${teamText ? `<span class="squad-team-pill">${teamEmblem}${escapeHtml(teamText)}</span>` : ''}
                         </div>
                         <div class="squad-slot-sub">
                           Tir ${p.statsMax.tiro} · Fís ${p.statsMax.fisico} · Def ${p.statsMax.defensa} · Rap ${p.statsMax.rapidez} · Cap ${p.statCap}
@@ -809,7 +817,6 @@ export class AppShell {
               .map((rid) => {
                 const p = db.playersByRomId.get(rid);
                 if (!p) return '';
-                const elMeta = ELEMENT_META[p.element];
                 const exCount = this.store.getExtraHissatsu(rid).length;
                 return `
                   <button
@@ -822,7 +829,7 @@ export class AppShell {
                       <div class="squad-slot-top">
                         <span class="bench-role-pill">${p.role}</span>
                         <span class="squad-slot-name">${escapeHtml(p.shortName)}</span>
-                        <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+                        ${renderElementPillHtml(p.element)}
                       </div>
                       <div class="squad-slot-sub">Huecos extra: ${exCount}/${MAX_EXTRA_HISSATSU_SLOTS}</div>
                     </div>
@@ -894,7 +901,6 @@ export class AppShell {
                             <div class="extra-picker-list">
                               ${pickerList
                                 .map((h) => {
-                                  const elMeta = h.element ? ELEMENT_META[h.element] : ELEMENT_META.FUEGO;
                                   const isBase = baseCommandSet.has(h.romId);
                                   const isEquippedExtra = extraIds.includes(h.romId);
                                   const isUnlocked = unlockedSet.has(h.romId);
@@ -910,13 +916,21 @@ export class AppShell {
                                       : isUnlocked
                                         ? `<button type="button" class="menu-btn menu-btn--train" data-equip-extra-cmd="${h.romId}">Equipar</button>`
                                         : `<button type="button" class="menu-btn menu-btn--small" data-unlock-extra-cmd="${h.romId}" ${account.trainingPoints < HISSATSU_UNLOCK_COST ? 'disabled' : ''}>🔓 ${HISSATSU_UNLOCK_COST} pts</button>`;
+                                  const moveBadge =
+                                    h.type === 'REGATE' ||
+                                    h.type === 'BLOQUEO' ||
+                                    h.type === 'TIRO' ||
+                                    h.type === 'PARADA' ||
+                                    h.type === 'TALENTO'
+                                      ? renderMoveTypeBadgeHtml(h.type)
+                                      : `<span class="bench-role-pill">${h.type}</span>`;
                                   return `
                                     <div class="extra-picker-item">
                                       <div class="hissatsu-progress-top">
-                                        <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+                                        ${renderElementPillHtml(h.element ?? 'FUEGO')}
+                                        ${moveBadge}
                                         ${flagHtml}
                                         <strong>${escapeHtml(h.name)}</strong>
-                                        <span class="bench-role-pill">${h.type}</span>
                                         <span class="squad-slot-sub">Pot ${h.basePower} · ${h.ptCost} PT</span>
                                       </div>
                                       ${btnHtml}
@@ -934,7 +948,6 @@ export class AppShell {
                   <div class="hissatsu-progress-list">
                     ${builtProfile.hissatsu
                       .map((tech) => {
-                        const elMeta = ELEMENT_META[tech.element];
                         const uses = tech.usesCount ?? 0;
                         const pct =
                           tech.nextStageUses && tech.nextStageUses > 0
@@ -956,12 +969,12 @@ export class AppShell {
                         return `
                           <div class="hissatsu-progress-card">
                             <div class="hissatsu-progress-top">
-                              <span class="hud-element-pill ${elMeta.cssClass}">${elMeta.label}</span>
+                              ${renderElementPillHtml(tech.element)}
+                              ${renderMoveTypeBadgeHtml(tech.type)}
                               ${flagHtml}
                               <strong>${escapeHtml(tech.name)}</strong>
                               ${isExtraTag}
                               ${cutsceneTag}
-                              <span class="bench-role-pill">${tech.type}</span>
                               <span class="duel-tech-cost">${tech.ptCost} PT</span>
                             </div>
                             <div class="hissatsu-progress-meta">
