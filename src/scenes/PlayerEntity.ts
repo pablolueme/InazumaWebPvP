@@ -62,8 +62,8 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   public readonly entityId: string;
   public readonly playerName: string;
   public readonly shortName: string;
-  public readonly role: PlayerRole;
-  public readonly profile: PlayerProfile;
+  public role: PlayerRole;
+  public profile: PlayerProfile;
   public readonly team: TeamId;
   public homeX: number;
   public homeY: number;

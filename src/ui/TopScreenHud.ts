@@ -321,9 +321,9 @@ export class TopScreenHud {
             type="button"
             class="hud-action-btn hud-action-btn--bench"
             data-role="bench-btn"
-            title="Abrir banquillo y hacer cambios"
+            title="Cambios y formación solo a balón parado (inicio, gol o descanso)"
           >
-            🔄 Cambios
+            🔄 Cambios (gol/desc.)
           </button>
 
           <select
@@ -924,8 +924,21 @@ export class TopScreenHud {
     if (this.furyAwayTitleEl) this.furyAwayTitleEl.textContent = awayName;
   }
 
+  public setBenchAvailability(enabled: boolean, reasonLabel?: string): void {
+    this.benchBtn.disabled = !enabled;
+    this.benchBtn.classList.toggle('is-locked', !enabled);
+    if (enabled) {
+      this.benchBtn.textContent = '🔄 Cambios / Form.';
+      this.benchBtn.title = 'Abrir cambios, recolocación y formación (P)';
+    } else {
+      this.benchBtn.textContent = reasonLabel ?? '🔒 Cambios (gol/desc.)';
+      this.benchBtn.title =
+        'Cambios y formación disponibles solo a balón parado (saque inicial, tras gol o descanso)';
+    }
+  }
+
   public setHalf(half: MatchHalf): void {
-    this.halfLabelEl.textContent = `${half}ª PARTE`;
+    this.halfLabelEl.textContent = half === 'ET' ? 'PRÓRROGA' : `${half}ª PARTE`;
   }
 
   public setTactic(tactic: TeamTactic): void {

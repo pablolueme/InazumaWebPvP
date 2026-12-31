@@ -22,7 +22,8 @@ import type {
   ShotDuelResult,
 } from '../core/duelEngine';
 import type { HissatsuUseResult } from '../core/hissatsuProgress';
-import type { MatchDurationMode } from '../core/matchTypes';
+import type { MatchDurationMode, MatchStatsSnapshot } from '../core/matchTypes';
+import type { RomFormation } from '../data/romDatabase';
 import { renderPixelPortraitHtml } from './TopScreenHud';
 
 const ELEMENT_LABELS: Record<Element, { label: string; cssClass: string }> = {
@@ -209,6 +210,78 @@ export interface OpenShotMenuOptions extends DecisionTimerOptions {
   readonly longShotOnly?: boolean;
 }
 
+function renderMatchStatsCardHtml(
+  stats: MatchStatsSnapshot | undefined,
+  homeName: string,
+  awayName: string,
+): string {
+  if (!stats) {
+    return '';
+  }
+  const rows: Array<{ label: string; homeVal: string; awayVal: string; highlight?: boolean }> = [
+    {
+      label: 'Posesión',
+      homeVal: `${stats.homePossessionPct}%`,
+      awayVal: `${stats.awayPossessionPct}%`,
+      highlight: true,
+    },
+    {
+      label: 'Tiros (a puerta / tot.)',
+      homeVal: `${stats.home.shotsOnTarget} / ${stats.home.shotsTotal}`,
+      awayVal: `${stats.away.shotsOnTarget} / ${stats.away.shotsTotal}`,
+    },
+    {
+      label: 'Supertécnicas usadas',
+      homeVal: String(stats.home.hissatsuUsed),
+      awayVal: String(stats.away.hissatsuUsed),
+    },
+    {
+      label: 'Duelos ganados',
+      homeVal: String(stats.home.duelsWon),
+      awayVal: String(stats.away.duelsWon),
+    },
+    {
+      label: 'Mejor racha de pases',
+      homeVal: String(stats.home.bestPassStreak),
+      awayVal: String(stats.away.bestPassStreak),
+    },
+  ];
+
+  return `
+    <div class="match-stats-card" data-role="match-stats-card" aria-label="Estadísticas del partido">
+      <div class="match-stats-head">
+        <span class="match-stats-team match-stats-team--home">${escapeHtml(homeName)}</span>
+        <span class="match-stats-kicker">ESTADÍSTICAS</span>
+        <span class="match-stats-team match-stats-team--away">${escapeHtml(awayName)}</span>
+      </div>
+      <div class="match-stats-poss-bar" aria-hidden="true">
+        <div class="match-stats-poss-home" style="width:${stats.homePossessionPct}%"></div>
+        <div class="match-stats-poss-away" style="width:${stats.awayPossessionPct}%"></div>
+      </div>
+      <div class="match-stats-rows">
+        ${rows
+          .map(
+            (r) => `
+          <div class="match-stats-row ${r.highlight ? 'is-highlight' : ''}">
+            <span class="match-stats-val match-stats-val--home">${escapeHtml(r.homeVal)}</span>
+            <span class="match-stats-label">${escapeHtml(r.label)}</span>
+            <span class="match-stats-val match-stats-val--away">${escapeHtml(r.awayVal)}</span>
+          </div>
+        `,
+          )
+          .join('')}
+      </div>
+    </div>
+  `;
+}
+
+export interface DeadBallBarOptions {
+  readonly badge: string;
+  readonly subtitle: string;
+  readonly playLabel: string;
+  readonly benchLabel?: string;
+}
+
 export interface BenchModalOptions {
   readonly title: string;
   readonly subtitle: string;
@@ -216,6 +289,10 @@ export interface BenchModalOptions {
   readonly onReturnToMenu?: () => void;
   readonly durationMode?: MatchDurationMode;
   readonly onDurationModeChange?: (mode: MatchDurationMode) => void;
+  readonly formations?: readonly RomFormation[];
+  readonly currentFormationRomId?: number;
+  readonly onFormationChange?: (formationRomId: number) => void;
+  readonly onSwapStarters?: (indexA: number, indexB: number) => void;
 }
 
 export class DuelOverlay {
@@ -975,7 +1052,8 @@ export class DuelOverlay {
     this.timeoutId = window.setTimeout(finishNow, durationMs);
   }
 
-  public showUserKickoffReadyBar(
+  public showDeadBallBar(
+    options: DeadBallBarOptions,
     onOpenBenchMenu: () => void,
     onPlay: () => void,
   ): void {
@@ -983,13 +1061,17 @@ export class DuelOverlay {
     this.container.classList.add('is-open');
 
     this.container.innerHTML = `
-      <div class="duel-dock" data-role="user-kickoff-pause">
+      <div class="duel-dock deadball-dock" data-role="deadball-pause">
+        <div class="deadball-banner">
+          <span class="deadball-badge">${escapeHtml(options.badge)}</span>
+          <span class="deadball-sub">${escapeHtml(options.subtitle)}</span>
+        </div>
         <div class="duel-counter-actions">
           <button type="button" class="duel-btn duel-btn--side" data-action="KICKOFF_MENU">
-            <span class="duel-btn-label">🔄 Cambios / Menú</span>
+            <span class="duel-btn-label">${escapeHtml(options.benchLabel ?? '🔄 Cambios / Formación')}</span>
           </button>
           <button type="button" class="duel-btn duel-btn--tech" data-action="KICKOFF_PLAY">
-            <span class="duel-btn-label">▶ Jugar</span>
+            <span class="duel-btn-label">${escapeHtml(options.playLabel)}</span>
           </button>
         </div>
       </div>
@@ -1015,6 +1097,7 @@ export class DuelOverlay {
     onOpenBench: () => void,
     onStartSecondHalf: () => void,
     onReturnToMenu?: () => void,
+    stats?: MatchStatsSnapshot,
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
@@ -1034,13 +1117,13 @@ export class DuelOverlay {
             <span class="duel-goal-team-name">${escapeHtml(awayName)}</span>
           </div>
         </div>
-        <div class="duel-phase-hint">Revisa el PE de tus titulares y haz cambios desde el banquillo antes de la 2ª parte.</div>
+        ${renderMatchStatsCardHtml(stats, homeName, awayName)}
         <div class="duel-counter-actions">
           <button type="button" class="duel-btn duel-btn--side" data-action="HALFTIME_BENCH">
-            <span class="duel-btn-label">🔄 Cambios (Banquillo)</span>
+            <span class="duel-btn-label">🔄 Cambios / Formación</span>
           </button>
           <button type="button" class="duel-btn duel-btn--tech" data-action="HALFTIME_NEXT">
-            <span class="duel-btn-label">▶ Comenzar 2ª Parte</span>
+            <span class="duel-btn-label">▶ Empezar 2.ª parte</span>
           </button>
         </div>
         ${
@@ -1081,17 +1164,35 @@ export class DuelOverlay {
       readonly expPerPlayer?: number;
       readonly leveledUpCount?: number;
       readonly onReturnToMenu?: () => void;
+      readonly stats?: MatchStatsSnapshot;
+      readonly isExtraTime?: boolean;
+      readonly onStartExtraTime?: () => void;
+      readonly onFinalizeDraw?: () => void;
     } = {},
   ): void {
     this.clearTimers();
     this.container.classList.add('is-open');
+
+    const canOfferExtraTime =
+      homeScore === awayScore &&
+      !options.isExtraTime &&
+      Boolean(options.onStartExtraTime) &&
+      Boolean(options.onFinalizeDraw);
+
+    const kicker = options.isExtraTime
+      ? 'FINAL TRAS PRÓRROGA'
+      : canOfferExtraTime
+        ? 'EMPATE AL FINAL DE LA 2ª PARTE'
+        : 'FINAL DEL PARTIDO';
 
     const verdict =
       homeScore > awayScore
         ? `¡VICTORIA DE ${homeName}!`
         : awayScore > homeScore
           ? `VICTORIA DE ${awayName}`
-          : '¡EMPATE FINAL!';
+          : canOfferExtraTime
+            ? '¡EMPATE!'
+            : '¡EMPATE FINAL!';
     const rewardHtml =
       typeof options.rewardPoints === 'number' && options.rewardPoints > 0
         ? `<div class="duel-reward-pill">🏋️ +${options.rewardPoints} pts Entrenamiento${
@@ -1099,23 +1200,18 @@ export class DuelOverlay {
           }${options.leveledUpCount ? ` · 🆙 ${options.leveledUpCount} subieron de nivel` : ''}</div>`
         : '';
 
-    this.container.innerHTML = `
-      <div class="duel-phase-card duel-phase-card--final" data-role="fulltime-screen">
-        <div class="duel-goal-kicker">FINAL DEL PARTIDO</div>
-        <div class="duel-phase-title">${escapeHtml(verdict)}</div>
-        <div class="duel-goal-scoreboard">
-          <div class="duel-goal-team duel-goal-team--home ${homeScore > awayScore ? 'is-scorer' : ''}">
-            <span class="duel-goal-team-name">${escapeHtml(homeName)}</span>
-            <span class="duel-goal-score-num">${homeScore}</span>
-          </div>
-          <span class="duel-goal-dash">-</span>
-          <div class="duel-goal-team duel-goal-team--away ${awayScore > homeScore ? 'is-scorer' : ''}">
-            <span class="duel-goal-score-num">${awayScore}</span>
-            <span class="duel-goal-team-name">${escapeHtml(awayName)}</span>
-          </div>
+    const actionsHtml = canOfferExtraTime
+      ? `
+        <div class="duel-counter-actions">
+          <button type="button" class="duel-btn duel-btn--tech" data-action="FULLTIME_EXTRA_TIME">
+            <span class="duel-btn-label">⚡ Jugar prórroga (1 min)</span>
+          </button>
+          <button type="button" class="duel-btn duel-btn--side" data-action="FULLTIME_FINISH_DRAW">
+            <span class="duel-btn-label">🤝 Finalizar empate</span>
+          </button>
         </div>
-        ${rewardHtml}
-        <div class="duel-phase-hint">Los usos y evoluciones de tus supertécnicas se han guardado automáticamente.</div>
+      `
+      : `
         <div class="duel-counter-actions">
           <button type="button" class="duel-btn duel-btn--tech" data-action="FULLTIME_REMATCH">
             <span class="duel-btn-label">🔁 Jugar revancha</span>
@@ -1130,8 +1226,43 @@ export class DuelOverlay {
               : ''
           }
         </div>
+      `;
+
+    this.container.innerHTML = `
+      <div class="duel-phase-card duel-phase-card--final" data-role="fulltime-screen">
+        <div class="duel-goal-kicker">${escapeHtml(kicker)}</div>
+        <div class="duel-phase-title">${escapeHtml(verdict)}</div>
+        <div class="duel-goal-scoreboard">
+          <div class="duel-goal-team duel-goal-team--home ${homeScore > awayScore ? 'is-scorer' : ''}">
+            <span class="duel-goal-team-name">${escapeHtml(homeName)}</span>
+            <span class="duel-goal-score-num">${homeScore}</span>
+          </div>
+          <span class="duel-goal-dash">-</span>
+          <div class="duel-goal-team duel-goal-team--away ${awayScore > homeScore ? 'is-scorer' : ''}">
+            <span class="duel-goal-score-num">${awayScore}</span>
+            <span class="duel-goal-team-name">${escapeHtml(awayName)}</span>
+          </div>
+        </div>
+        ${renderMatchStatsCardHtml(options.stats, homeName, awayName)}
+        ${rewardHtml}
+        ${actionsHtml}
       </div>
     `;
+
+    if (canOfferExtraTime) {
+      this.container
+        .querySelector<HTMLButtonElement>('[data-action="FULLTIME_EXTRA_TIME"]')
+        ?.addEventListener('click', () => {
+          this.close();
+          options.onStartExtraTime?.();
+        });
+      this.container
+        .querySelector<HTMLButtonElement>('[data-action="FULLTIME_FINISH_DRAW"]')
+        ?.addEventListener('click', () => {
+          options.onFinalizeDraw?.();
+        });
+      return;
+    }
 
     this.container
       .querySelector<HTMLButtonElement>('[data-action="FULLTIME_REMATCH"]')
@@ -1162,7 +1293,9 @@ export class DuelOverlay {
     let selectedStarterIdx: number | null = null;
     let selectedBenchIdx: number | null = null;
     let currentDurationMode: MatchDurationMode = options.durationMode ?? 'short';
-    let feedbackText = 'Selecciona un titular y un suplente para realizar el cambio.';
+    let currentFormationId: number | undefined = options.currentFormationRomId;
+    let feedbackText =
+      'Selecciona titular + suplente para sustituir, o dos titulares para intercambiar su posición.';
 
     const renderRow = (
       profile: PlayerProfile,
@@ -1217,6 +1350,27 @@ export class DuelOverlay {
               <div class="bench-modal-sub">${escapeHtml(options.subtitle)}</div>
             </div>
             <div class="bench-header-actions">
+              ${
+                options.formations && options.formations.length > 0 && options.onFormationChange
+                  ? `
+                    <select
+                      class="bench-formation-select"
+                      data-role="bench-formation-select"
+                      aria-label="Cambiar formación del equipo"
+                      title="Cambiar formación (${options.formations.length} disponibles)"
+                    >
+                      ${options.formations
+                        .map(
+                          (f) =>
+                            `<option value="${f.romId}" ${
+                              f.romId === currentFormationId ? 'selected' : ''
+                            }>📐 ${escapeHtml(f.name)}</option>`,
+                        )
+                        .join('')}
+                    </select>
+                  `
+                  : ''
+              }
               ${
                 options.onDurationModeChange
                   ? `
@@ -1289,6 +1443,21 @@ export class DuelOverlay {
         });
       }
 
+      if (options.onFormationChange) {
+        this.container
+          .querySelector<HTMLSelectElement>('[data-role="bench-formation-select"]')
+          ?.addEventListener('change', (ev) => {
+            const nextId = Number((ev.currentTarget as HTMLSelectElement).value);
+            if (!Number.isInteger(nextId)) return;
+            currentFormationId = nextId;
+            options.onFormationChange?.(nextId);
+            const fmtName =
+              options.formations?.find((f) => f.romId === nextId)?.name ?? `#${nextId}`;
+            feedbackText = `📐 Formación cambiada a ${fmtName} y jugadores recolocados.`;
+            render();
+          });
+      }
+
       const buttons = this.container.querySelectorAll<HTMLButtonElement>('[data-bench-kind]');
       buttons.forEach((btn) => {
         btn.addEventListener('click', () => {
@@ -1299,6 +1468,16 @@ export class DuelOverlay {
           }
 
           if (kind === 'starter') {
+            if (selectedStarterIdx !== null && selectedStarterIdx !== idx && options.onSwapStarters) {
+              const nameA = getStarters()[selectedStarterIdx]?.shortName ?? 'Titular';
+              const nameB = getStarters()[idx]?.shortName ?? 'Titular';
+              options.onSwapStarters(selectedStarterIdx, idx);
+              feedbackText = `🔁 Posiciones intercambiadas: ${nameA} ↔ ${nameB}.`;
+              selectedStarterIdx = null;
+              selectedBenchIdx = null;
+              render();
+              return;
+            }
             selectedStarterIdx = selectedStarterIdx === idx ? null : idx;
           } else {
             selectedBenchIdx = selectedBenchIdx === idx ? null : idx;

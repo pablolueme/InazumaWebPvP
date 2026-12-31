@@ -190,7 +190,8 @@ export interface PvpMatchSetup {
   readonly presetId: PvpPresetId;
   readonly title: string;
   readonly subtitle: string;
-  readonly formationName: string;
+  formationName: string;
+  formationRomId?: number;
   readonly homeTeamName: string;
   readonly awayTeamName: string;
   readonly blueSquad: PvpPlayerBlueprint[];
@@ -942,6 +943,7 @@ export function createCustomPvpMatch(
     title: `${userSquad.name} vs ${rivalTemplate.awayTeamName}`,
     subtitle: `11v11 ${blueBuilt.formationName} · Nv. ${userSquad.level} · ${blueBench.length} suplentes`,
     formationName: blueBuilt.formationName,
+    formationRomId: userSquad.formationRomId,
     homeTeamName: userSquad.name.toUpperCase().slice(0, 14),
     awayTeamName: rivalTemplate.awayTeamName,
     blueSquad: blueBuilt.squad,
@@ -1055,6 +1057,7 @@ export function createPvpPresetMatch(
       title: 'PvP Top / Roto 11v11 (Nv. 99)',
       subtitle: `11v11 ${blueBuilt.formationName} · Nv. 99 · 5 suplentes`,
       formationName: blueBuilt.formationName,
+      formationRomId: 8,
       homeTeamName: 'ALL-STARS',
       awayTeamName: 'CAOS IX',
       blueSquad: blueBuilt.squad,
@@ -1131,6 +1134,7 @@ export function createPvpPresetMatch(
     title: 'PvP Equilibrado 11v11 (Nv. 50)',
     subtitle: `11v11 ${blueBuilt.formationName} · Nv. 50 · 5 suplentes`,
     formationName: blueBuilt.formationName,
+    formationRomId: 0,
     homeTeamName: 'RAIMON',
     awayTeamName: 'SELECCIÓN',
     blueSquad: blueBuilt.squad,

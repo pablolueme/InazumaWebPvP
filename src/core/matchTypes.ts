@@ -2,12 +2,42 @@ export type TeamId = 'player' | 'rival';
 
 export type TeamTactic = 'offensive' | 'balanced' | 'defensive';
 
-export type MatchHalf = 1 | 2;
+export type MatchHalf = 1 | 2 | 'ET';
 
 export type MatchDurationMode = 'short' | 'normal';
 
 export const HALF_DURATION_SECONDS = 150; // 2:30 minutos reales por parte (Normal)
 export const SHORT_HALF_DURATION_SECONDS = 90; // 1:30 minutos reales por parte (Corto)
+export const EXTRA_TIME_DURATION_SECONDS = 60; // 1:00 minuto real de prórroga opcional
+// Constante reservada para el futuro modo Online (en offline nunca corta bruscamente)
+export const ONLINE_DEADBALL_TIMEOUT_SEC = 25;
+
+export interface TeamMatchStats {
+  possessionSec: number;
+  shotsTotal: number;
+  shotsOnTarget: number;
+  hissatsuUsed: number;
+  duelsWon: number;
+  bestPassStreak: number;
+}
+
+export interface MatchStatsSnapshot {
+  readonly home: Readonly<TeamMatchStats>;
+  readonly away: Readonly<TeamMatchStats>;
+  readonly homePossessionPct: number;
+  readonly awayPossessionPct: number;
+}
+
+export function createEmptyTeamMatchStats(): TeamMatchStats {
+  return {
+    possessionSec: 0,
+    shotsTotal: 0,
+    shotsOnTarget: 0,
+    hissatsuUsed: 0,
+    duelsWon: 0,
+    bestPassStreak: 0,
+  };
+}
 
 // Cadena de 10 pases únicos (sin repetir jugador) -> Modo Furia (5s) + bonus escalonado
 export const FURY_PASS_TARGET = 10;
