@@ -104,8 +104,8 @@ const ROUTE_START_DEADZONE_PX = 18;
 const PATH_SAMPLE_DISTANCE = 14;
 const GOAL_CLICK_MARGIN = 35;
 
-const MAX_PASS_RANGE = 265;
-const GK_MAX_PASS_RANGE = 365;
+const MAX_PASS_RANGE = 250;
+const GK_MAX_PASS_RANGE = 340;
 const PASS_MAGNET_RADIUS = 70;
 const BALL_PICKUP_RADIUS = 28;
 const BALL_FRICTION_RATE = 1.45;
@@ -113,18 +113,20 @@ const GK_HOLD_MAX_SEC = 6.0;
 const RIVAL_GK_PASS_DELAY_MS = 950;
 const GK_SWEEP_SPEED_PX = 112;
 
-// Velocidades automáticas equilibradas para el campo compacto 1120x1560
-const AUTO_ADVANCE_SPEED_PX = 38;
-const TEAMMATE_SUPPORT_SPEED_PX = 34;
-const TEAMMATE_CATCHUP_SPEED_PX = 48;
+// Velocidades automáticas equilibradas para el campo compacto 1020x1400
+const AUTO_ADVANCE_SPEED_PX = 40;
+const TEAMMATE_SUPPORT_SPEED_PX = 48;
+const TEAMMATE_CATCHUP_SPEED_PX = 76;
 const LOOSE_BALL_CHASE_SPEED_PX = 96;
-const RIVAL_ZONE_SPEED_PX = 32;
-const RIVAL_CATCHUP_SPEED_PX = 44;
+const BLUE_PRESS_SPEED_PX = 64;
+const BLUE_PRESS_RADIUS = 215;
+const RIVAL_ZONE_SPEED_PX = 44;
+const RIVAL_CATCHUP_SPEED_PX = 68;
 const RIVAL_PRESS_SPEED_PX = 76;
 const RIVAL_CARRY_SPEED_PX = 46;
-const RIVAL_PRESS_RADIUS = 250;
-const RIVAL_SHOT_ZONE_DEPTH = 200;
-const AREA_SHOT_DISTANCE_PX = 345;
+const RIVAL_PRESS_RADIUS = 230;
+const RIVAL_SHOT_ZONE_DEPTH = 185;
+const AREA_SHOT_DISTANCE_PX = 312;
 
 const TACTICAL_SLOW_MAX_SEC = 5.0;
 const TACTICAL_SLOW_COOLDOWN_SEC = 15.0;
@@ -139,11 +141,8 @@ const WINNER_IMMUNITY_MS = 2800;
 const LOSER_STUN_MS = 2200;
 const BASE_CAMERA_ZOOM = 1.25;
 
-const TACTIC_SHIFT_Y: Record<TeamTactic, number> = {
-  offensive: -155,
-  balanced: 0,
-  defensive: 145,
-};
+const TEAMMATE_MIN_SEPARATION_PX = 96;
+const CARRIER_SUPPORT_MIN_DIST_PX = 114;
 
 const PITCH_LEFT = VERTICAL_PITCH.fieldX;
 const PITCH_RIGHT = VERTICAL_PITCH.fieldX + VERTICAL_PITCH.fieldWidth;
@@ -1214,12 +1213,13 @@ export class MatchScene extends Phaser.Scene {
     // Determinar qué único rival rojo presiona al portador y qué defensa cierra la línea de tiro
     const pressingRival = this.findPressingRival(now);
     const shootingLaneBlocker = this.findShootingLaneBlocker(now, pressingRival);
+    const pressingBlue = this.findPressingBlueDefender(now);
     this.maybePerformAiLiveSub(now);
 
     const blueSpeedMult = this.isFuryActive('player') ? 1 + FURY_SPEED_BONUS : 1;
     const redSpeedMult = this.isFuryActive('rival') ? 1 + FURY_SPEED_BONUS : 1;
 
-    // Actualizar equipo azul (11 jugadores con basculación en bloque)
+    // Actualizar equipo azul (11 jugadores con amplitud y líneas escalonadas)
     let carrierMoved = false;
     for (const blue of this.bluePlayers) {
       const bounds = blue.role === 'POR' ? BLUE_PENALTY_BOUNDS : PLAYABLE_BOUNDS;
@@ -1228,7 +1228,7 @@ export class MatchScene extends Phaser.Scene {
       }
       const autoTarget = blue.hasManualPath()
         ? null
-        : this.computeBlueAutoTarget(blue, blueLooseBallChaser, now);
+        : this.computeBlueAutoTarget(blue, blueLooseBallChaser, pressingBlue, now);
       const moved = blue.updateEntity(deltaSeconds, bounds, now, autoTarget, blueSpeedMult);
       if (this.ballCarrier === blue) {
         carrierMoved = moved;
@@ -1605,9 +1605,210 @@ export class MatchScene extends Phaser.Scene {
     );
   }
 
+  private findPressingBlueDefender(now: number): PlayerEntity | null {
+    if (!this.ballCarrier || this.ballCarrier.team !== 'rival' || this.ballCarrier.role === 'POR') {
+      return null;
+    }
+    const carrier = this.ballCarrier;
+    // Solo cierra el defensor más cercano cuando el rival entra en zona de peligro / mitad propia
+    if (carrier.y < PITCH_CY - 110) {
+      return null;
+    }
+
+    let closest: PlayerEntity | null = null;
+    let closestDist = BLUE_PRESS_RADIUS + (this.activeTactic === 'offensive' ? 35 : 0);
+
+    for (const blue of this.bluePlayers) {
+      if (
+        blue.role === 'POR' ||
+        blue.role === 'DEL' ||
+        blue.hasManualPath() ||
+        blue.isStunned(now) ||
+        blue.isImmune(now)
+      ) {
+        continue;
+      }
+      const dist = distanceBetween({ x: blue.x, y: blue.y }, { x: carrier.x, y: carrier.y });
+      if (dist < closestDist) {
+        closestDist = dist;
+        closest = blue;
+      }
+    }
+    return closest;
+  }
+
+  private applyTeammateSeparation(
+    rawTarget: Vec2,
+    player: PlayerEntity,
+    squad: readonly PlayerEntity[],
+  ): Vec2 {
+    let tx = rawTarget.x;
+    let ty = rawTarget.y;
+
+    for (const mate of squad) {
+      if (mate === player || mate.role === 'POR') {
+        continue;
+      }
+      const minDist =
+        mate === this.ballCarrier ? CARRIER_SUPPORT_MIN_DIST_PX : TEAMMATE_MIN_SEPARATION_PX;
+      const dx = tx - mate.x;
+      const dy = ty - mate.y;
+      const dist = Math.hypot(dx, dy);
+      if (dist < minDist) {
+        const safeDist = Math.max(dist, 0.001);
+        const push = (minDist - dist) * 0.82;
+        if (dist < 1) {
+          const fallbackAngle = (player.homeX >= mate.homeX ? 0.3 : 2.8) + (player.homeY > mate.homeY ? 0.5 : -0.5);
+          tx += Math.cos(fallbackAngle) * push;
+          ty += Math.sin(fallbackAngle) * push;
+        } else {
+          tx += (dx / safeDist) * push;
+          ty += (dy / safeDist) * push;
+        }
+      }
+    }
+
+    return {
+      x: clamp(tx, PITCH_LEFT + 40, PITCH_RIGHT - 40),
+      y: clamp(ty, PITCH_TOP + 68, PITCH_BOTTOM - 72),
+    };
+  }
+
+  /**
+   * Calcula el punto objetivo sin balón según rol (DEL / MC / DEF), fase (posesión vs defensa),
+   * postura táctica y amplitud real en carriles para ambos equipos.
+   */
+  private computeOffBallRoleTarget(
+    player: PlayerEntity,
+    squad: readonly PlayerEntity[],
+    team: TeamId,
+    tactic: TeamTactic,
+    now: number,
+    isChaosStyle = false,
+  ): Vec2 {
+    const fieldH = VERTICAL_PITCH.fieldHeight;
+    const fieldW = VERTICAL_PITCH.fieldWidth;
+    const ownGoalY = team === 'player' ? PITCH_BOTTOM : PITCH_TOP;
+    const attackDir = team === 'player' ? -1 : 1; // -1 sube hacia PITCH_TOP, +1 baja hacia PITCH_BOTTOM
+    const yToProgress = (y: number): number => clamp(((y - ownGoalY) * attackDir) / fieldH, 0, 1);
+    const progressToY = (p: number): number => ownGoalY + attackDir * clamp(p, 0.08, 0.92) * fieldH;
+
+    const ballProgress = yToProgress(this.ball.y);
+    const homeProgress = yToProgress(player.homeY);
+    const hasPossession = this.ballCarrier?.team === team;
+    const inTransition =
+      this.ballCarrier === null && (this.lastPasser?.team === team || ballProgress >= 0.48);
+    const attackingPhase = hasPossession || inTransition;
+
+    const stanceShift = tactic === 'offensive' ? 0.085 : tactic === 'defensive' ? -0.075 : 0;
+
+    // Agrupar compañeros del mismo rol ordenados de izquierda a derecha para repartir carriles
+    const sameRole = squad
+      .filter((p) => p.role === player.role)
+      .sort((a, b) => a.homeX - b.homeX || a.entityId.localeCompare(b.entityId));
+    const roleIdx = Math.max(0, sameRole.indexOf(player));
+    const roleCount = Math.max(1, sameRole.length);
+
+    let laneNormX = 0.5;
+    if (player.role === 'DEL') {
+      if (roleCount === 1) {
+        laneNormX = 0.5;
+      } else if (roleCount === 2) {
+        laneNormX = roleIdx === 0 ? 0.3 : 0.7;
+      } else if (roleCount === 3) {
+        laneNormX = [0.2, 0.5, 0.8][roleIdx] ?? 0.5;
+      } else {
+        laneNormX = 0.18 + (roleIdx / (roleCount - 1)) * 0.64;
+      }
+    } else if (roleCount > 1) {
+      laneNormX = 0.14 + (roleIdx / (roleCount - 1)) * 0.72;
+    }
+
+    const laneX = PITCH_LEFT + 44 + laneNormX * (fieldW - 88);
+    const ballShiftX = (this.ball.x - PITCH_CX) * 0.15;
+    let targetX = player.homeX + ballShiftX;
+    let targetProgress = homeProgress;
+
+    if (player.role === 'DEL') {
+      // Desmarques en profundidad y amplitud; NUNCA bajan detrás del mediocampo en ataque/transición
+      const runWaveX = Math.sin(now * 0.00125 + roleIdx * 2.15 + (team === 'rival' ? 1.1 : 0)) * (isChaosStyle ? 46 : 34);
+      const runWaveY = Math.cos(now * 0.00145 + roleIdx * 1.85) * 0.025;
+      const depthStagger = roleCount >= 2 ? (roleIdx % 2 === 0 ? 0.032 : -0.024) : 0;
+
+      targetX = laneX * 0.58 + player.homeX * 0.42 + ballShiftX * 0.8 + runWaveX;
+
+      if (attackingPhase) {
+        // Siempre adelantados en campo rival buscando desmarque a la espalda de la defensa
+        const rawProg = 0.68 + (ballProgress - 0.34) * 0.30 + stanceShift + depthStagger + runWaveY;
+        const minAttackProg = tactic === 'defensive' ? 0.56 : 0.60;
+        targetProgress = clamp(rawProg, minAttackProg, 0.88);
+      } else {
+        // En defensa: en Ofensiva/Equilibrada se mantienen arriba listos para salir;
+        // en Defensiva al menos un DEL queda descolgado en campo rival para el contragolpe
+        if (tactic === 'defensive' && roleIdx > 0) {
+          targetProgress = clamp(0.45 + ballProgress * 0.16 + runWaveY, 0.44, 0.62);
+        } else {
+          const rawDefDel = 0.56 + (ballProgress - 0.32) * 0.24 + stanceShift + depthStagger + runWaveY;
+          targetProgress = clamp(rawDefDel, 0.53, 0.76);
+        }
+      }
+    } else if (player.role === 'MC') {
+      // Centrocampistas: carriles interiores y bandas ofreciendo 2-3 apoyos limpios por delante y lados del portador
+      targetX = player.homeX * 0.64 + laneX * 0.36 + ballShiftX * 1.05;
+
+      if (attackingPhase) {
+        const baseMc = homeProgress + (ballProgress - 0.42) * 0.42 + stanceShift;
+        targetProgress = clamp(baseMc, 0.34, 0.77);
+
+        if (this.ballCarrier && this.ballCarrier.team === team && this.ballCarrier !== player) {
+          const carrierProg = yToProgress(this.ballCarrier.y);
+          // Escalonar apoyos: unos ofrecen línea por delante del portador y otros apoyo lateral/interior
+          const supportOffset = roleIdx % 2 === 0 ? 0.11 : 0.04;
+          const desiredProg = clamp(carrierProg + supportOffset, 0.36, 0.78);
+          targetProgress = clamp(targetProgress * 0.55 + desiredProg * 0.45, 0.35, 0.78);
+
+          // Evitar quedarse en la misma vertical exacta del portador (abrir ángulo de pase limpio)
+          if (Math.abs(targetX - this.ballCarrier.x) < 95) {
+            const sideSign = laneX >= this.ballCarrier.x ? 1 : -1;
+            targetX += sideSign * 85;
+          }
+        }
+      } else {
+        targetProgress = clamp(
+          homeProgress * 0.62 + ballProgress * 0.38 + stanceShift - 0.04,
+          0.26,
+          0.64,
+        );
+      }
+    } else {
+      // Defensas (DEF): línea escalonada y cobertura limpia sin racimos
+      const isWideBack = roleCount >= 3 && (roleIdx === 0 || roleIdx === roleCount - 1);
+      const stagger = roleCount >= 2 ? (roleIdx % 2 === 0 ? 0.022 : -0.018) : 0;
+      targetX = player.homeX * 0.72 + laneX * 0.28 + ballShiftX * 0.85;
+
+      if (attackingPhase) {
+        targetProgress = clamp(
+          homeProgress + (ballProgress - 0.30) * 0.36 + stanceShift + (isWideBack ? 0.04 : 0) + stagger,
+          0.18,
+          0.52,
+        );
+      } else {
+        const lineHeight = Math.min(homeProgress + 0.03, Math.max(0.16, ballProgress - 0.08));
+        targetProgress = clamp(lineHeight + stanceShift + stagger, 0.15, 0.44);
+      }
+    }
+
+    const rawPoint: Vec2 = {
+      x: clamp(targetX, PITCH_LEFT + 40, PITCH_RIGHT - 40),
+      y: progressToY(targetProgress),
+    };
+    return this.applyTeammateSeparation(rawPoint, player, squad);
+  }
+
   private computeBlueAutoTarget(
     player: PlayerEntity,
     looseBallChaser: PlayerEntity | null,
+    pressingBlue: PlayerEntity | null,
     now: number,
   ): AutoMoveTarget | null {
     // Portero azul: sale activamente a por balones sueltos/filtrados dentro de su área grande
@@ -1638,7 +1839,7 @@ export class MatchScene extends Phaser.Scene {
     if (this.ballCarrier === player) {
       return {
         x: PITCH_CX,
-        y: PITCH_TOP + 110,
+        y: PITCH_TOP + 100,
         speedPxPerSec: AUTO_ADVANCE_SPEED_PX,
       };
     }
@@ -1652,25 +1853,28 @@ export class MatchScene extends Phaser.Scene {
       };
     }
 
-    // Basculación táctica en bloque + desplazamiento de táctica rápida (Ofensiva/Equilibrada/Defensiva)
-    const ballShiftY = this.ball.y - PITCH_CY;
-    const shiftFactor = this.ballCarrier?.team === 'player' ? 0.66 : 0.56;
-    const tacticOffsetY = TACTIC_SHIFT_Y[this.activeTactic];
-    const targetX = clamp(
-      player.homeX + (this.ball.x - PITCH_CX) * 0.14,
-      PITCH_LEFT + 38,
-      PITCH_RIGHT - 38,
+    // Solo el defensor azul más cercano cierra/presiona al portador rival en zona de peligro
+    if (player === pressingBlue && this.ballCarrier && this.ballCarrier.team === 'rival') {
+      return {
+        x: this.ballCarrier.x,
+        y: this.ballCarrier.y,
+        speedPxPerSec: BLUE_PRESS_SPEED_PX,
+      };
+    }
+
+    const target = this.computeOffBallRoleTarget(
+      player,
+      this.bluePlayers,
+      'player',
+      this.activeTactic,
+      now,
+      false,
     );
-    const targetY = clamp(
-      player.homeY + ballShiftY * shiftFactor + tacticOffsetY,
-      PITCH_TOP + 95,
-      PITCH_BOTTOM - 115,
-    );
-    const dist = distanceBetween({ x: player.x, y: player.y }, { x: targetX, y: targetY });
+    const dist = distanceBetween({ x: player.x, y: player.y }, target);
     return {
-      x: targetX,
-      y: targetY,
-      speedPxPerSec: dist > 170 ? TEAMMATE_CATCHUP_SPEED_PX : TEAMMATE_SUPPORT_SPEED_PX,
+      x: target.x,
+      y: target.y,
+      speedPxPerSec: dist > 135 ? TEAMMATE_CATCHUP_SPEED_PX : TEAMMATE_SUPPORT_SPEED_PX,
     };
   }
 
@@ -1882,41 +2086,20 @@ export class MatchScene extends Phaser.Scene {
       };
     }
 
-    // Juego sin balón en ataque rival: desmarques diagonales y amplitud a bandas para abrir líneas de pase
-    const stanceShiftY = stance === 'offensive' ? 115 : stance === 'defensive' ? -105 : 0;
-    const ballShiftY = this.ball.y - PITCH_CY;
-    const shiftFactor = this.ballCarrier?.team === 'rival' ? 0.66 : 0.54;
-
-    let dynamicRunX = 0;
-    let dynamicRunY = 0;
-    if (this.ballCarrier?.team === 'rival' && (rival.role === 'DEL' || rival.role === 'MC')) {
-      const carrier = this.ballCarrier;
-      // Abrir hacia la banda opuesta al portador o hacer diagonal a la espalda
-      const sideSign = rival.homeX >= PITCH_CX ? 1 : -1;
-      const wave = Math.sin(now * 0.0014 + rival.homeX * 0.015);
-      dynamicRunX = sideSign * (style.isChaos ? 92 : 70) + wave * 36;
-      if (rival.role === 'DEL' && carrier.y > PITCH_CY - 200) {
-        dynamicRunY = stance === 'defensive' ? 25 : style.isChaos ? 125 : 95;
-      } else if (rival.role === 'MC') {
-        dynamicRunY = stance === 'offensive' ? 85 : 40;
-      }
-    }
-
-    const targetX = clamp(
-      rival.homeX + (this.ball.x - PITCH_CX) * 0.14 + dynamicRunX,
-      PITCH_LEFT + 44,
-      PITCH_RIGHT - 44,
+    // Posicionamiento sin balón por rol (DEL adelantados, MC abiertos en apoyo, DEF escalonados y separados)
+    const target = this.computeOffBallRoleTarget(
+      rival,
+      this.redPlayers,
+      'rival',
+      stance,
+      now,
+      style.isChaos,
     );
-    const targetY = clamp(
-      rival.homeY + ballShiftY * shiftFactor + stanceShiftY + dynamicRunY,
-      PITCH_TOP + 125,
-      PITCH_BOTTOM - 110,
-    );
-    const dist = distanceBetween({ x: rival.x, y: rival.y }, { x: targetX, y: targetY });
+    const dist = distanceBetween({ x: rival.x, y: rival.y }, target);
     return {
-      x: targetX,
-      y: targetY,
-      speedPxPerSec: dist > 155 ? RIVAL_CATCHUP_SPEED_PX + 8 : RIVAL_ZONE_SPEED_PX + 4,
+      x: target.x,
+      y: target.y,
+      speedPxPerSec: dist > 135 ? RIVAL_CATCHUP_SPEED_PX + 6 : RIVAL_ZONE_SPEED_PX + 4,
     };
   }
 
@@ -3928,9 +4111,9 @@ export class MatchScene extends Phaser.Scene {
       } else {
         const safeY =
           kickoffTeam === 'rival'
-            ? Math.max(spec.homeY, Math.round(PITCH_CY + 140))
-            : Math.max(spec.homeY, Math.round(PITCH_CY + 72));
-        player.setPosition(spec.homeX, safeY);
+            ? Math.max(spec.spawnY, Math.round(PITCH_CY + 126))
+            : Math.max(spec.spawnY, Math.round(PITCH_CY + 64));
+        player.setPosition(spec.spawnX, safeY);
       }
       player.facingX = 0;
       player.facingY = -1;
@@ -3951,9 +4134,9 @@ export class MatchScene extends Phaser.Scene {
       } else {
         const safeY =
           kickoffTeam === 'player'
-            ? Math.min(spec.homeY, Math.round(PITCH_CY - 140))
-            : Math.min(spec.homeY, Math.round(PITCH_CY - 72));
-        player.setPosition(spec.homeX, safeY);
+            ? Math.min(spec.spawnY, Math.round(PITCH_CY - 126))
+            : Math.min(spec.spawnY, Math.round(PITCH_CY - 64));
+        player.setPosition(spec.spawnX, safeY);
       }
       player.facingX = 0;
       player.facingY = 1;

@@ -33,11 +33,11 @@ export const FURY_POWER_BONUS = 0.12;
 // Urgencia visual de final de partido (últimos 30s de la 2ª parte)
 export const URGENCY_THRESHOLD_SEC = 30;
 
-const MATCH_DURATION_STORAGE_KEY = 'ie2_pvp_match_duration_v1';
+const MATCH_DURATION_STORAGE_KEY = 'ie2_pvp_match_duration_v2';
 
 export function loadMatchDurationMode(): MatchDurationMode {
   if (typeof window === 'undefined' || typeof window.localStorage === 'undefined') {
-    return 'normal';
+    return 'short';
   }
   try {
     const raw = window.localStorage.getItem(MATCH_DURATION_STORAGE_KEY);
@@ -47,7 +47,7 @@ export function loadMatchDurationMode(): MatchDurationMode {
   } catch {
     // ignore
   }
-  return 'normal';
+  return 'short';
 }
 
 export function saveMatchDurationMode(mode: MatchDurationMode): void {
@@ -97,22 +97,22 @@ export interface VerticalPitchConfig {
 }
 
 export const VERTICAL_PITCH: VerticalPitchConfig = {
-  worldWidth: 1120,
-  worldHeight: 1560,
-  fieldX: 60,
-  fieldY: 60,
-  fieldWidth: 1000,
-  fieldHeight: 1440,
+  worldWidth: 1020,
+  worldHeight: 1400,
+  fieldX: 54,
+  fieldY: 54,
+  fieldWidth: 912,
+  fieldHeight: 1292,
   stripes: 16,
-  centerCircleRadius: 132,
-  penaltyAreaWidth: 494,
-  penaltyAreaDepth: 220,
-  goalAreaWidth: 234,
-  goalAreaDepth: 84,
-  penaltySpotOffset: 152,
-  cornerRadius: 22,
-  goalWidth: 146,
-  goalDepth: 38,
+  centerCircleRadius: 118,
+  penaltyAreaWidth: 450,
+  penaltyAreaDepth: 198,
+  goalAreaWidth: 214,
+  goalAreaDepth: 76,
+  penaltySpotOffset: 136,
+  cornerRadius: 20,
+  goalWidth: 134,
+  goalDepth: 34,
 };
 
 export const PLAYABLE_BOUNDS: RectBounds = {

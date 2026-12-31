@@ -345,13 +345,13 @@ export function calculateBlockPower(
 }
 
 export function getShotDistanceFactor(distanceToGoal: number, isLongShot = false): number {
-  // Caída real por distancia a portería (campo compacto 1120x1560):
-  // - Área (~225px): 100% potencia
-  // - Medio campo (~710px): tiro lejano [L] cae a ~67% (requiere buen stat/técnica o fallo rival)
-  // - Campo propio (~1070px+): cae hasta 48%
-  const startDecayDist = 225;
+  // Caída real por distancia a portería (campo compacto 1020x1400):
+  // - Área (~202px): 100% potencia
+  // - Medio campo (~646px): tiro lejano [L] cae a ~66% (requiere buen stat/técnica o fallo rival)
+  // - Campo propio (~970px+): cae hasta 48%
+  const startDecayDist = 202;
   const minDistFactor = isLongShot ? 0.48 : 0.42;
-  const distDecayDivisor = isLongShot ? 1460 : 1085;
+  const distDecayDivisor = isLongShot ? 1310 : 975;
   return clamp(
     1 - Math.max(0, distanceToGoal - startDecayDist) / distDecayDivisor,
     minDistFactor,

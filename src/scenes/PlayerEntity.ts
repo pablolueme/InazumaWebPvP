@@ -65,8 +65,8 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
   public readonly role: PlayerRole;
   public readonly profile: PlayerProfile;
   public readonly team: TeamId;
-  public readonly homeX: number;
-  public readonly homeY: number;
+  public homeX: number;
+  public homeY: number;
   public readonly moveSpeed: number;
   public readonly spriteKey: string | null;
 
@@ -559,9 +559,13 @@ export class PlayerEntity extends Phaser.GameObjects.Container {
       }
     }
 
-    // Desgaste progresivo de PE al correr (~25% más suave para llegar cansados pero no reventados al final, mitigado por Aguante)
+    // Desgaste progresivo de PE al correr (~13-14% más suave en carrera libre sin balón y posicionamiento, mitigado por Aguante)
     if (moved && this.role !== 'POR' && this.profile.stats.pe > 0) {
-      const baseDrainPerSec = movedOnManualPath ? 0.86 : 0.21;
+      const baseDrainPerSec = movedOnManualPath
+        ? this.isCarrier
+          ? 0.84
+          : 0.74
+        : 0.18;
       const aguanteMitigation = clamp(1.18 - this.profile.stats.aguante * 0.0045, 0.55, 1.15);
       this.peDrainAccumulator += baseDrainPerSec * aguanteMitigation * deltaSeconds;
       if (this.peDrainAccumulator >= 1) {

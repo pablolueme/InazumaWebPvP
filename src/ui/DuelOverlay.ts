@@ -1161,7 +1161,7 @@ export class DuelOverlay {
 
     let selectedStarterIdx: number | null = null;
     let selectedBenchIdx: number | null = null;
-    let currentDurationMode: MatchDurationMode = options.durationMode ?? 'normal';
+    let currentDurationMode: MatchDurationMode = options.durationMode ?? 'short';
     let feedbackText = 'Selecciona un titular y un suplente para realizar el cambio.';
 
     const renderRow = (

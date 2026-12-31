@@ -700,10 +700,14 @@ const FALLBACK_442_SLOTS: readonly RomFormationSlot[] = [
 
 /**
  * Convierte un slot normalizado [0..1] de `formations.json` a coordenadas reales
- * del campo vertical compacto (`VERTICAL_PITCH`), diferenciando `home` (ataca arriba)
+ * del campo vertical compacto (`VERTICAL_PITCH`, 1020×1400), diferenciando `home` (ataca arriba)
  * y `away` (ataca abajo, espejado en X e Y).
+ *
+ * En `fmt.pkb` de IE2 los slots vienen en coordenadas de saque de centro (todos en campo propio,
+ * y ∈ [0.47..0.85]). Aquí mapeamos `homeY` a su altura real de juego abierto para que los DEL
+ * se anclen en campo rival y el bloque cubra todo el campo, mientras `spawnY` mantiene el saque legal.
  */
-function mapFormationSlotToPitch(
+export function mapFormationSlotToPitch(
   slot: RomFormationSlot,
   teamPrefix: 'blue' | 'red',
   isKickoffForward: boolean,
@@ -711,26 +715,40 @@ function mapFormationSlotToPitch(
   const { fieldX, fieldY, fieldWidth, fieldHeight } = VERTICAL_PITCH;
   const cx = fieldX + fieldWidth / 2;
   const cy = fieldY + fieldHeight / 2;
-  const padX = 50;
-  const padY = 44;
+  const padX = 46;
+  const padY = 40;
 
   const normX = teamPrefix === 'blue' ? slot.x : 1 - slot.x;
-  const normY = teamPrefix === 'blue' ? slot.y : 1 - slot.y;
 
   if (slot.role === 'POR') {
-    const gkY = teamPrefix === 'blue' ? fieldY + fieldHeight - 48 : fieldY + 48;
+    const gkY = teamPrefix === 'blue' ? fieldY + fieldHeight - 44 : fieldY + 44;
     return { homeX: cx, homeY: gkY, spawnX: cx, spawnY: gkY };
   }
 
-  const homeX = Math.round(fieldX + padX + clamp(normX, 0.04, 0.96) * (fieldWidth - padX * 2));
-  const homeY = Math.round(fieldY + padY + clamp(normY, 0.06, 0.94) * (fieldHeight - padY * 2));
+  // Estirar el rango de saque de IE2 (y ≈ 0.47..0.84) a juego abierto real (0.24..0.79 en sentido azul)
+  const rawProgressOwnHalf = clamp((slot.y - 0.47) / 0.37, 0, 1);
+  let openNormYBlue = 0.24 + rawProgressOwnHalf * 0.55;
+  if (slot.role === 'DEL') {
+    openNormYBlue = clamp(openNormYBlue, 0.22, 0.34);
+  } else if (slot.role === 'MC') {
+    openNormYBlue = clamp(openNormYBlue, 0.38, 0.58);
+  } else if (slot.role === 'DEF') {
+    openNormYBlue = clamp(openNormYBlue, 0.64, 0.81);
+  }
+  const openNormY = teamPrefix === 'blue' ? openNormYBlue : 1 - openNormYBlue;
 
-  // En el saque de centro: el equipo local arranca cerca del punto central y el rival
-  // respeta el círculo central (radio 132px) para evitar choques instantáneos en el segundo 0.
+  const homeX = Math.round(fieldX + padX + clamp(normX, 0.05, 0.95) * (fieldWidth - padX * 2));
+  const homeY = Math.round(fieldY + padY + clamp(openNormY, 0.08, 0.92) * (fieldHeight - padY * 2));
+
+  // Coordenada de saque de centro: usa la altura original de saque y respeta el círculo central (r=118px)
+  const kickoffNormY = teamPrefix === 'blue' ? slot.y : 1 - slot.y;
+  const rawKickoffY = Math.round(
+    fieldY + padY + clamp(kickoffNormY, 0.06, 0.94) * (fieldHeight - padY * 2),
+  );
   const spawnY =
     teamPrefix === 'blue'
-      ? Math.max(homeY, Math.round(cy + (isKickoffForward ? 40 : 86)))
-      : Math.min(homeY, Math.round(cy - (isKickoffForward ? 165 : 192)));
+      ? Math.max(rawKickoffY, Math.round(cy + (isKickoffForward ? 36 : 78)))
+      : Math.min(rawKickoffY, Math.round(cy - (isKickoffForward ? 148 : 172)));
   const spawnX = isKickoffForward ? Math.round(cx + (homeX - cx) * 0.45) : homeX;
 
   return { homeX, homeY, spawnX, spawnY };
